@@ -42,6 +42,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="UIAutomationMcp.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\UIAutomationMcp.Service\UIAutomationMcp.Service.csproj" />
   </ItemGroup>
 

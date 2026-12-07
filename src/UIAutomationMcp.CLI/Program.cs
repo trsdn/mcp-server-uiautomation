@@ -4,17 +4,17 @@ using UIAutomationMcp.ComInterop;
 using UIAutomationMcp.Service;
 
 var service = new UiAutomationService();
-var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
 
 try
 {
-    if (args.Length == 0)
+    var filteredArgs = CliInput.StripQuietFlags(args);
+    if (filteredArgs.Length == 0 || CliInput.ContainsHelpFlag(filteredArgs))
     {
         WriteHelp();
         return;
     }
 
-    var command = args[0].Trim().ToLowerInvariant();
+    var command = filteredArgs[0].Trim().ToLowerInvariant();
 
     if (command is "--version" or "-v" or "version")
     {
@@ -22,7 +22,11 @@ try
         return;
     }
 
-    var input = new CliInput(args.Skip(1).ToArray());
+    var input = new CliInput(filteredArgs.Skip(1).ToArray());
+    var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = !input.HasFlag("--compact")
+    };
 
     object? result = command switch
     {
@@ -50,7 +54,7 @@ try
         "action" => service.PerformAction(BuildActionRequest(input)),
         "wait-event" => service.WaitForEvent(BuildEventWaitRequest(input)),
         "help" or "--help" or "-h" => null,
-        _ => throw new ArgumentException($"Unknown command '{args[0]}'.")
+        _ => throw new ArgumentException($"Unknown command '{filteredArgs[0]}'.")
     };
 
     if (command is "help" or "--help" or "-h")
@@ -234,9 +238,11 @@ static int? ParseOptionalInt(CliInput input, string option) => input.TryGetOptio
     ? int.Parse(value, CultureInfo.InvariantCulture)
     : null;
 
-static double? TryParseDouble(string? value) => double.TryParse(value, out var parsed) ? parsed : null;
+static double? TryParseDouble(string? value)
+    => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
 
-static int? TryParseInt(string? value) => int.TryParse(value, out var parsed) ? parsed : null;
+static int? TryParseInt(string? value)
+    => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
 
 static void WriteHelp()
 {
@@ -303,22 +309,93 @@ static void WriteHelp()
     Console.WriteLine("  --cache");
     Console.WriteLine("  --cache-scope <element|children|descendants|subtree>");
     Console.WriteLine("  --cache-view <raw|control|content>");
+    Console.WriteLine();
+    Console.WriteLine("Global flags:");
+    Console.WriteLine("  --compact                        emit single-line JSON instead of indented JSON");
+    Console.WriteLine("  -q, --quiet                      accepted for scripting compatibility");
+    Console.WriteLine("  -h, --help                       show this help");
+    Console.WriteLine("  -v, --version                    show version");
 }
 
 internal sealed class CliInput
 {
+    private static readonly HashSet<string> KnownBooleanFlags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "--root",
+        "--focused",
+        "--from-focused",
+        "--try",
+        "--match-case",
+        "--find-backward",
+        "--no-virtualized",
+        "--cache",
+        "--compact",
+        "--quiet"
+    };
+
     private readonly Dictionary<string, string> options = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> flags = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> positionals = new();
 
     public CliInput(string[] args)
     {
+        var passthrough = false;
         for (var index = 0; index < args.Length; index++)
         {
             var current = args[index];
-            if (!current.StartsWith("--", StringComparison.Ordinal))
+            if (!passthrough && current == "--")
+            {
+                passthrough = true;
+                continue;
+            }
+
+            if (passthrough || !current.StartsWith("--", StringComparison.Ordinal))
             {
                 positionals.Add(current);
+                continue;
+            }
+
+            var equals = current.IndexOf('=', StringComparison.Ordinal);
+            if (equals > 2)
+            {
+                var optionName = current[..equals];
+                var optionValue = current[(equals + 1)..];
+                if (KnownBooleanFlags.Contains(optionName))
+                {
+                    if (!bool.TryParse(optionValue, out var explicitFlag))
+                    {
+                        throw new ArgumentException($"Invalid boolean value '{optionValue}' for {optionName}.");
+                    }
+
+                    if (explicitFlag)
+                    {
+                        flags.Add(optionName);
+                    }
+                }
+                else
+                {
+                    options[optionName] = optionValue;
+                }
+
+                continue;
+            }
+
+            if (KnownBooleanFlags.Contains(current))
+            {
+                if (index + 1 < args.Length && bool.TryParse(args[index + 1], out var explicitBool))
+                {
+                    if (explicitBool)
+                    {
+                        flags.Add(current);
+                    }
+
+                    index++;
+                }
+                else
+                {
+                    flags.Add(current);
+                }
+
                 continue;
             }
 
@@ -332,6 +409,53 @@ internal sealed class CliInput
             flags.Add(current);
         }
     }
+
+    public static string[] StripQuietFlags(IReadOnlyList<string> args)
+    {
+        var result = new List<string>(args.Count);
+        var passthrough = false;
+        foreach (var arg in args)
+        {
+            if (arg == "--")
+            {
+                passthrough = true;
+                result.Add(arg);
+                continue;
+            }
+
+            if (!passthrough && arg is "-q" or "--quiet")
+            {
+                continue;
+            }
+
+            result.Add(arg);
+        }
+
+        return result.ToArray();
+    }
+
+    public static bool ContainsHelpFlag(IReadOnlyList<string> args)
+    {
+        foreach (var arg in args)
+        {
+            if (arg == "--")
+            {
+                return false;
+            }
+
+            if (arg.Equals("--help", StringComparison.OrdinalIgnoreCase)
+                || arg.Equals("-h", StringComparison.OrdinalIgnoreCase)
+                || arg is "-?" or "/?" or "/h")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static double? ParseInvariantDouble(string? value)
+        => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
 
     public bool HasFlag(string name) => flags.Contains(name);
 

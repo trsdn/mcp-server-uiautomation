@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\UIAutomationMcp.Service\UIAutomationMcp.Service.csproj" />
+    <ProjectReference Include="..\..\src\UIAutomationMcp.CLI\UIAutomationMcp.CLI.csproj" />
   </ItemGroup>
 
 </Project>
