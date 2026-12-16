@@ -27,6 +27,9 @@ public sealed class UiAutomationLocateRequest
 
     public int? ProcessId { get; set; }
 
+    /// <summary>Matches exactly one live element; a runtime ID is unique while the element exists.</summary>
+    public int[]? RuntimeId { get; set; }
+
     public bool SearchFromFocused { get; set; }
 
     public string Scope { get; set; } = "subtree";

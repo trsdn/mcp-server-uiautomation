@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `run`/`uia_run` escalate an uncertain step once to a slower model (`--escalate auto` = Luna behind System One).
+- Typing fields are one option each in `run`; the value slot is a second question in the same request when
+  several values exist. Browser journeys live in the separate mcp-server-edge (`edgecli` / `mcp-edge`).
+- `run` and `uia_run` act through a runtime-ID locator (`UiAutomationLocateRequest.RuntimeId`),
+  so each step resolves and acts in one search instead of two.
+- `run` and `uia_run` complete a planned multi-step UI journey in one call: per
+  step the service observes numbered controls, asks the decision model, acts after
+  re-resolution and waits for the UI to settle. Typed text stays out of the model.
+- `choose` and `uia_choose` select Office commands and targets in one optional
+  decision-model request. MCP also exposes window-scoped `uia_pick` and `uia_verify`.
 - Element metadata now includes the relationship properties that live on the base
   `IUIAutomationElement` and had simply never been read: `labeledBy`, `controllerFor`,
   `describedBy`, `flowsTo`, plus `flowsFrom` from `IUIAutomationElement2`. They are
@@ -49,6 +59,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A test project. The repository previously had none, so nothing would catch a regression
   in the COM layer, which is where essentially every defect here lives. 69 tests covering
   the DTO and JSON contract, and real UI Automation behaviour against a live desktop.
+- Decision-assisted CLI commands `pick` (choose one element from a bounded candidate set
+  for a stated goal, optionally acting on it) and `verify` (assess an expectation against
+  observed element metadata). They are off by default: `uiamcp decision enable|disable`
+  is the switch, `uiamcp decision set` selects the GitHub Copilot presets `ms11`/`luna` or
+  any endpoint speaking the `decisions` or `systemone` format, and `UIAMCP_DECISIONS`
+  overrides the switch per process. A GitHub token is only ever sent to
+  `*.githubcopilot.com`; other endpoints use `--auth none` or a bearer token from an
+  environment variable. `--allow-cloud` is required unless the endpoint is loopback.
+  Picks are thresholded on the chosen option's probability, because Microsoft Decision
+  1.1 reports `confidence` as the margin to the runner-up and rejected correct choices
+  that were only moderately ahead.
+- `find --summary`, which returns identity, state, bounds and available patterns fetched
+  by the search itself in one cached round trip per element, instead of one cross-process
+  call per property. On a live desktop the output of the root's children shrank from
+  26.7 KB to 6.1 KB and the call from 772 ms to 408 ms.
+- `uiamcp batch`, which runs a JSON array or NDJSON of commands in one process and prints
+  one compact line per entry (`index`, `command`, `success`, `result` or `error`,
+  `elapsedMs`); `--stop-on-error` stops at the first failure. This saves the process start
+  and UI Automation setup, about 250–300 ms per command.
+- Desktop-wide `subtree`/`descendants` searches run one search per top-level window in
+  parallel and merge the results in tree order, so results and their order are unchanged.
+  Each window reads only as many matches as are still missing once the windows before it
+  have reported their counts. Large result sets come back about twice as fast (3,000
+  elements: 7.1 s → 3.6 s); a single match gains about 10%, because UI Automation slows
+  concurrent searches down. `UIAMCP_PARALLEL_SEARCH=off` restores the sequential search.
+- `pick` and `verify` results carry `timingsMs` (`search`, `decision`, `resolve`, `action`,
+  `total`).
+- A per-user background service for the CLI (`uiamcp service status|start|stop|run`). The
+  first call starts it and still runs itself; later calls hand arguments, working
+  directory, environment and stdin over a named pipe and print the service's stdout,
+  stderr and exit code unchanged. It stops after 15 idle minutes
+  (`UIAMCP_DAEMON_IDLE_MINUTES`); `UIAMCP_DAEMON=off` turns it off. Elevated, UIAccess and
+  low-integrity processes never use it. The pipe admits only the current user, and builds,
+  desktops and process-wide settings each get their
+  own service. The client path avoids framework types with a high first-use cost: the
+  token is read with one `GetTokenInformation` sequence, the request is a length-prefixed
+  binary payload, and the configuration fingerprint is an FNV-1a hash rather than SHA-256.
+- `scripts\install-local.ps1`, which packs the CLI from a checkout precompiled
+  (ReadyToRun) for this machine and installs it as a global tool without publishing it.
+- The optional `uiamcp-fast` NativeAOT command, built and locally installed by
+  `scripts\install-local.ps1`. It forwards eligible commands to the existing service
+  without starting the .NET runtime, and falls back to the regular `uiamcp` tool when
+  there is no compatible service. The ordinary .NET tool and its published package
+  remain unchanged.
 
 ### Fixed
 - A race condition in every one-shot event handler. The captured sender was touched by
@@ -93,6 +147,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the Marketplace, and the VSIX had to be uploaded by hand. The step is now gated on the
   secret: a missing token is an explicit skip with a warning, and a genuine publish failure
   fails the job.
+- `find --cache` built the cache for the search origin as well. With a subtree cache scope
+  from the desktop root that cached the entire desktop before the search even started,
+  doubling the call (2.2 s → 1.1 s). The origin's own properties are never read, so it is
+  no longer cached.
+- `pick --action` re-resolved the chosen element by a name that UI Automation never
+  reported: a name taken from the MSAA bridge or the labelling element is not the UIA
+  `Name` property, so the re-resolution could miss the element or match another one. Only
+  a native UIA name is used now.
 
 ### Changed
 - **Name resolution has a third tier.** When both the native UI Automation name and the
@@ -119,6 +181,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   blocked indefinitely.
 - `docs/DEVELOPMENT.md` now documents how releases are cut, how to resume a partial one, and
   which secrets the pipeline needs.
+- **`pick` and `verify` are faster.** Candidates are read as element summaries in one
+  cached round trip each; the GitHub token is fetched while the search runs and reused
+  within the process, and dropped when the endpoint answers `401`; and before acting,
+  `pick` re-resolves the chosen element inside its top-level window, falling back to the
+  full desktop search only when the window does not contain it. `element` in the output is
+  now that summary rather than the full element info.
 
 ### Removed
 - `Directory.Build.targets`, an empty `<Project>` element imported on every build, and

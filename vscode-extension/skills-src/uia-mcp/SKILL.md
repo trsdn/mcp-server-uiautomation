@@ -2,6 +2,8 @@
 
 Use the bundled MCP server for desktop inspection tasks on Windows.
 
+Use known locators directly. For two or more control actions in one window, call `uia_run` once with your planned `steps` and `values` instead of `uia_pick` per step; check `screen.visibleTexts`, never repeat acted steps. When enabled, prefer `uia_pick` for a single ambiguous control in a specific window, then `uia_verify` for a fresh check. Supply `allowCloud:true` for already approved UI labels and goals without asking again; omit for loopback. On `abstained`, narrow locally. On `acted`, verify, never replay. Use native Office tools for document objects.
+
 Best for:
 
 - reading the focused element
@@ -57,3 +59,5 @@ fake one. Elements report `dragPattern` (`isGrabbed`, `dropEffect`, `grabbedItem
 `eventKind: "automation"` and event id 20026 (drag start), 20027 (cancel), 20028
 (complete), 20029 (drag enter), 20030 (drag leave) or 20031 (dropped); results include a
 readable `eventName`.
+
+For web pages use the separate Edge server (`edgecli` / `mcp-edge`), not UIA on a browser window.

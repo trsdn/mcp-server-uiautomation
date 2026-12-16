@@ -1,10 +1,12 @@
 ---
 name: uia-cli
-description: Inspect and drive live Windows desktop UI from the terminal with the uiamcp CLI - probe the desktop, find elements by name, class, automation id or screen point, walk the automation tree, read text, selection and tables, invoke control patterns, and wait for automation events. Windows only.
+description: Inspect and drive live Windows desktop UI from the terminal with the uiamcp CLI - probe the desktop, find elements by name, class, automation id or screen point, walk the automation tree, read text, selection and tables, invoke control patterns, wait for automation events, and optionally use decision models to select elements or verify UI state. Windows only.
 ---
 
 Use `uiamcp` when you need to see or drive real desktop UI from a terminal.
 Everything prints JSON on stdout; errors go to stderr with a non-zero exit code.
+If the local NativeAOT `uiamcp-fast` command is installed, it can replace `uiamcp`
+for repeated calls while the background service is running; otherwise use `uiamcp`.
 
 ## Start here
 
@@ -65,6 +67,33 @@ uiamcp navigate --focused --direction parent
 exits 0 instead of failing. Pair it with `--no-virtualized` when you need to
 prove an item does not exist rather than merely being unmaterialized.
 
+## Going fast
+
+- Add `--summary` to `find` when you only need identity, state, bounds and
+  pattern names: one cached round trip per element instead of one call per
+  property.
+- Start from the narrowest origin you know (`--handle`, `--focused`, a point).
+  One window answers in tens of milliseconds, the whole desktop in hundreds.
+  Desktop-wide searches already run per top-level window in parallel
+  (`UIAMCP_PARALLEL_SEARCH=off` disables that).
+- For three or more commands, use `batch` — one process, one compact JSON line
+  per entry, exit 1 if any entry failed:
+
+```powershell
+@'
+{"command":"find","args":{"automation-id":"StartButton","summary":true}}
+{"command":"find","args":{"root":true,"scope":"children","summary":true}}
+'@ | uiamcp batch --input - --stop-on-error
+```
+
+`args` is a token array or an object (`true` adds a flag); positionals go in
+`command`, e.g. `{"command":"action invoke","args":{"name":"OK"}}`.
+
+Single calls are already served by a background service that the first call
+starts; output and exit codes are the same as without it. `uiamcp service
+status` shows it. Do not stop or disable it (`service stop`,
+`UIAMCP_DAEMON=off`) unless a command misbehaves or the CLI is being updated.
+
 ## Reading content
 
 ```powershell
@@ -93,6 +122,53 @@ uiamcp action scroll-into-view --name "Report 0350"
 uiamcp action realize --name "Report 0350"
 uiamcp action default-action --name "Select"
 ```
+
+For ambiguous targets or lightweight post-action checks, the CLI also has
+decision-assisted commands. They are off until the user turns them on with
+`uiamcp decision enable`; `uiamcp decision status` shows the switch and the
+configured endpoint. Do not enable, disable, or change the endpoint
+(`uiamcp decision set|reset`) unless the user asks for it.
+
+```powershell
+uiamcp decision status
+uiamcp pick --goal "Choose the Save button" --handle <hwnd> --scope descendants --allow-cloud
+uiamcp verify --expect "A save confirmation is visible" --handle <hwnd> --scope descendants --allow-cloud
+```
+
+For journeys of two or more control actions in one window, use one `run`
+instead of a `pick` per step. Plan the sub-steps (one control action each, in
+screen order) and pass them with `--steps`; the decision model then only maps
+each step to a control while the service acts and waits for the UI to settle.
+Text to type goes in `--values`; only slot names reach the model. Check
+`screen.visibleTexts` on `completed`; on `abstained`, `stale` or `stuck` read
+`lastDecision` and `steps` and never repeat steps that already acted.
+
+```powershell
+uiamcp -q run --handle <hwnd> --goal "Look up order 4711 and show shipping" `
+  --steps '["enter the order number","find the order","show the shipping details"]' `
+  --values '{"order":"4711"}' --allow-cloud --compact
+```
+
+Use known IDs directly. For ambiguous controls, prefer one window-scoped `pick`
+to repeated tree reads. Use `choose` for existing candidate labels. For Office
+
+For web pages use `edgecli` (mcp-server-edge), not UIA on a browser window. Use `choose` for existing candidate labels. For Office
+objects use the native product's decision command, not UIA. On `abstained`,
+narrow locally. If `pick --action` returns `acted`, verify rather than repeating
+the action. For already approved goals and UI labels, supply the cloud flag
+yourself on each call without asking again within the same scope.
+
+These commands send the stated goal or expectation and bounded UIA metadata to
+the configured decision endpoint (GitHub Copilot by default); require
+`--allow-cloud` every time unless the endpoint is loopback. Element names can
+contain visible text, while value-pattern contents and password values are not
+sent. Use them only when the user has authorized sending this UI context. `pick`
+defaults to selection-only; actions need an explicit `--action`, a chosen-option
+probability at or above `0.75`, and a unique, enabled, on-screen target.
+Otherwise it abstains or returns the selection without acting. Prefer
+deterministic locators and local `uiamcp action` when they suffice. Results
+include `timingsMs` (search, decision, resolve, action, total) so you can see
+where the time went.
 
 Full verb list: `focus`, `invoke`, `set-value`, `expand`, `collapse`, `toggle`,
 `select`, `add-to-selection`, `remove-from-selection`, `maximize`, `minimize`,

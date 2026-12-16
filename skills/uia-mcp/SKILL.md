@@ -6,10 +6,29 @@ description: Inspect and drive live Windows desktop UI through the UIAutomationM
 Use the UIAutomationMcp MCP server to see and drive real Windows desktop UI.
 Every tool returns JSON.
 
+Use known locators directly. For ambiguous controls, prefer one window-scoped
+`uia_pick` over repeated tree reads. Pass `allowCloud:true` for already approved
+goals and UI labels without asking again; omit it for loopback. Only request
+an action the user intended. On `acted`, verify instead of repeating it. On
+`abstained`, narrow locally. Use native Office decision tools for document
+objects; UIA is for controls and dialogs.
+
+For two or more control actions in one window, call `uia_run` once instead of
+`uia_pick` per step: pass your planned `steps` (one control action each, in
+screen order) and text in `values` (only slot names reach the model). Check
+`screen.visibleTexts` on `completed`; on any other outcome read `lastDecision`
+and `steps` and never repeat steps that already acted.
+
+For web pages use the separate `mcp-edge` server (`edge_run`), not UIA on a browser window.
+
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
+| `uia_run` | Run a planned multi-step journey in one call: decide, act and settle per step on the server |
+| `uia_pick` | Select a control by goal in a window, optionally acting after re-resolution |
+| `uia_verify` | Check an expectation against a fresh observation |
+| `uia_choose` | Resolve bounded, supplied candidate labels without acting |
 | `uia_desktop` | Probe the desktop root; confirms UI Automation is reachable |
 | `uia_snapshot` | Desktop root plus focused element in one call |
 | `uia_focused` | The element with keyboard focus |

@@ -13,6 +13,28 @@ public sealed class LocatorTests
     private readonly UiAutomationService service = new();
 
     [DesktopFact]
+    public void RuntimeId_LocatesExactlyThatElement()
+    {
+        var target = service.FindSummaries(new UiAutomationSearchRequest
+        {
+            DesktopRoot = true,
+            Scope = "children",
+            MaxResults = 20
+        }).FirstOrDefault(e => e.RuntimeId.Length > 0 && e.NativeWindowHandle != 0);
+        if (target is null) return;
+
+        var found = service.Inspect(new UiAutomationLocateRequest
+        {
+            DesktopRoot = true,
+            RuntimeId = target.RuntimeId,
+            Scope = "children"
+        });
+
+        Assert.Equal(target.RuntimeId, found.RuntimeId);
+        Assert.Equal(target.NativeWindowHandle, found.NativeWindowHandle);
+    }
+
+    [DesktopFact]
     public void NotControlType_ExcludesThatControlType()
     {
         const int Button = 50000;

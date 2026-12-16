@@ -167,7 +167,13 @@ public static class UiAutomationBootstrap
         }
     });
 
-    public static IReadOnlyList<UiAutomationElementInfo> FindAll(UiAutomationSearchRequest request) => RunInSta(() =>
+    public static IReadOnlyList<UiAutomationElementInfo> FindAll(UiAutomationSearchRequest request) =>
+        TrySearchTopLevelWindowsInParallel<UiAutomationElementInfo>(
+            request,
+            automation => (BuildCacheRequest(automation, request.CacheRequest), element => ReadElementInfo(automation, element)))
+        ?? FindAllSequential(request);
+
+    private static List<UiAutomationElementInfo> FindAllSequential(UiAutomationSearchRequest request) => RunInSta(() =>
     {
         IUIAutomation automation = CreateAutomation();
         IUIAutomationElement? origin = null;
@@ -178,7 +184,9 @@ public static class UiAutomationBootstrap
         try
         {
             cacheRequest = BuildCacheRequest(automation, request.CacheRequest);
-            origin = ResolveOrigin(automation, request, cacheRequest);
+            // The origin's own properties are never read, so building the cache for it only
+            // costs time: with a subtree cache scope it would cache the whole desktop.
+            origin = ResolveOrigin(automation, request, null);
             filter = BuildFilterCondition(automation, request);
             matches = cacheRequest is null
                 ? origin.FindAll(ParseTreeScope(request.Scope), filter)
@@ -210,6 +218,320 @@ public static class UiAutomationBootstrap
             FinalRelease(matches);
             FinalRelease(filter);
             FinalRelease(origin);
+            FinalRelease(automation);
+        }
+    });
+
+    /// <summary>
+    /// Searches like <see cref="FindAll"/> but returns <see cref="UiAutomationElementSummary"/>
+    /// values whose properties are fetched by the search itself, in one cached round trip
+    /// per element instead of one cross-process call per property.
+    /// </summary>
+    public static IReadOnlyList<UiAutomationElementSummary> FindSummaries(UiAutomationSearchRequest request) =>
+        TrySearchTopLevelWindowsInParallel<UiAutomationElementSummary>(
+            request,
+            automation =>
+            {
+                var cacheRequest = BuildSummaryCacheRequest(automation, out var cachesDialog);
+                return (cacheRequest, element => ReadElementSummary(element, cachesDialog));
+            })
+        ?? FindSummariesSequential(request);
+
+    private static List<UiAutomationElementSummary> FindSummariesSequential(UiAutomationSearchRequest request) => RunInSta(() =>
+    {
+        IUIAutomation automation = CreateAutomation();
+        IUIAutomationElement? origin = null;
+        IUIAutomationCondition? filter = null;
+        IUIAutomationElementArray? matches = null;
+        IUIAutomationCacheRequest? cacheRequest = null;
+
+        try
+        {
+            cacheRequest = BuildSummaryCacheRequest(automation, out var cachesDialog);
+            origin = ResolveOrigin(automation, request, null);
+            filter = BuildFilterCondition(automation, request);
+            matches = origin.FindAllBuildCache(ParseTreeScope(request.Scope), filter, cacheRequest);
+
+            var max = Math.Min(matches.Length, Math.Max(1, request.MaxResults));
+            var results = new List<UiAutomationElementSummary>(max);
+            for (var index = 0; index < max; index++)
+            {
+                IUIAutomationElement? element = null;
+                try
+                {
+                    element = matches.GetElement(index);
+                    results.Add(ReadElementSummary(element, cachesDialog));
+                }
+                finally
+                {
+                    FinalRelease(element);
+                }
+            }
+
+            return results;
+        }
+        finally
+        {
+            FinalRelease(cacheRequest);
+            FinalRelease(matches);
+            FinalRelease(filter);
+            FinalRelease(origin);
+            FinalRelease(automation);
+        }
+    });
+
+    private const int MaxParallelTopLevelWindows = 64;
+
+    /// <summary>
+    /// Runs a desktop-wide search as one search per top-level window, each on its own thread.
+    /// A search from the desktop root visits every window one after another, although the
+    /// windows belong to different processes that can answer at the same time. Results keep
+    /// the order of a single search (the root first, then each window's subtree in tree order),
+    /// and each window reads only as many elements as are still missing from those before it.
+    /// Returns null when the request does not start at the desktop or the desktop cannot be
+    /// split safely, so the caller runs the ordinary search. Set UIAMCP_PARALLEL_SEARCH=off
+    /// to always search sequentially.
+    /// </summary>
+    private static List<T>? TrySearchTopLevelWindowsInParallel<T>(
+        UiAutomationSearchRequest request,
+        Func<IUIAutomation, (IUIAutomationCacheRequest? CacheRequest, Func<IUIAutomationElement, T> Read)> prepare)
+    {
+        var startsAtDesktop = request.DesktopRoot
+            || (!request.FocusedElement
+                && !request.SearchFromFocused
+                && !request.WindowHandle.HasValue
+                && !request.PointX.HasValue
+                && !request.PointY.HasValue);
+        var scope = ParseTreeScope(request.Scope);
+        if (!startsAtDesktop
+            || scope is not (TreeScope.TreeScope_Subtree or TreeScope.TreeScope_Descendants)
+            || string.Equals(Environment.GetEnvironmentVariable("UIAMCP_PARALLEL_SEARCH"), "off", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var max = Math.Max(1, request.MaxResults);
+        var (handles, rootResults) = RunInSta<(long[]? Handles, List<T> RootResults)>(() =>
+        {
+            IUIAutomation automation = CreateAutomation();
+            IUIAutomationElement? root = null;
+            IUIAutomationCondition? everything = null;
+            IUIAutomationCacheRequest? handleCache = null;
+            IUIAutomationElementArray? children = null;
+            IUIAutomationCondition? filter = null;
+            IUIAutomationElementArray? rootMatches = null;
+            IUIAutomationCacheRequest? cacheRequest = null;
+            try
+            {
+                root = automation.GetRootElement();
+                everything = automation.CreateTrueCondition();
+                handleCache = automation.CreateCacheRequest();
+                handleCache.TreeFilter = automation.RawViewCondition;
+                handleCache.AddProperty(UIA_PropertyIds.UIA_NativeWindowHandlePropertyId);
+                children = root.FindAllBuildCache(TreeScope.TreeScope_Children, everything, handleCache);
+                if (children.Length > MaxParallelTopLevelWindows)
+                {
+                    return (null, []);
+                }
+
+                var found = new long[children.Length];
+                for (var index = 0; index < found.Length; index++)
+                {
+                    IUIAutomationElement? child = null;
+                    try
+                    {
+                        child = children.GetElement(index);
+                        found[index] = TryRead(() => child.CachedNativeWindowHandle.ToInt64(), 0L);
+                    }
+                    finally
+                    {
+                        FinalRelease(child);
+                    }
+
+                    if (found[index] == 0)
+                    {
+                        return (null, []);
+                    }
+                }
+
+                var results = new List<T>();
+                if (scope == TreeScope.TreeScope_Subtree)
+                {
+                    Func<IUIAutomationElement, T> read;
+                    (cacheRequest, read) = prepare(automation);
+                    filter = BuildFilterCondition(automation, request);
+                    rootMatches = cacheRequest is null
+                        ? root.FindAll(TreeScope.TreeScope_Element, filter)
+                        : root.FindAllBuildCache(TreeScope.TreeScope_Element, filter, cacheRequest);
+                    if (rootMatches.Length > 0)
+                    {
+                        IUIAutomationElement? element = null;
+                        try
+                        {
+                            element = rootMatches.GetElement(0);
+                            results.Add(read(element));
+                        }
+                        finally
+                        {
+                            FinalRelease(element);
+                        }
+                    }
+                }
+
+                return (found, results);
+            }
+            finally
+            {
+                FinalRelease(cacheRequest);
+                FinalRelease(rootMatches);
+                FinalRelease(filter);
+                FinalRelease(children);
+                FinalRelease(handleCache);
+                FinalRelease(everything);
+                FinalRelease(root);
+                FinalRelease(automation);
+            }
+        });
+
+        if (handles is null)
+        {
+            return null;
+        }
+
+        if (rootResults.Count >= max)
+        {
+            return rootResults;
+        }
+
+        // UI Automation clients are free-threaded; Microsoft recommends MTA threads for them, and they ran faster here.
+        rootResults.AddRange(OrderedWindowSearch.Run(
+            handles.Length,
+            max - rootResults.Count,
+            window => new WindowSearch<T>(handles[window], request, prepare),
+            ApartmentState.MTA));
+        return rootResults;
+    }
+
+    private sealed class WindowSearch<T> : IWindowSearch<T>
+    {
+        private readonly IUIAutomation automation;
+        private readonly IUIAutomationCacheRequest? cacheRequest;
+        private readonly Func<IUIAutomationElement, T> read;
+        private readonly IUIAutomationCondition? filter;
+        private readonly IUIAutomationElement? origin;
+        private readonly IUIAutomationElementArray? matches;
+
+        public WindowSearch(
+            long windowHandle,
+            UiAutomationSearchRequest request,
+            Func<IUIAutomation, (IUIAutomationCacheRequest? CacheRequest, Func<IUIAutomationElement, T> Read)> prepare)
+        {
+            automation = CreateAutomation();
+            read = _ => throw new InvalidOperationException("The window search was not prepared.");
+            try
+            {
+                (cacheRequest, read) = prepare(automation);
+                filter = BuildFilterCondition(automation, request);
+                try
+                {
+                    origin = automation.ElementFromHandle(new IntPtr(windowHandle));
+                    matches = cacheRequest is null
+                        ? origin.FindAll(TreeScope.TreeScope_Subtree, filter)
+                        : origin.FindAllBuildCache(TreeScope.TreeScope_Subtree, filter, cacheRequest);
+                }
+                catch (COMException)
+                {
+                    // The window closed after it was listed; a single search would not see it either.
+                }
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public int Count => matches?.Length ?? 0;
+
+        public T Read(int index)
+        {
+            IUIAutomationElement? element = null;
+            try
+            {
+                element = matches!.GetElement(index);
+                return read(element);
+            }
+            finally
+            {
+                FinalRelease(element);
+            }
+        }
+
+        public void Dispose()
+        {
+            FinalRelease(cacheRequest);
+            FinalRelease(matches);
+            FinalRelease(filter);
+            FinalRelease(origin);
+            FinalRelease(automation);
+        }
+    }
+
+    /// <summary>
+    /// Returns the native handle of the top-level window containing the element with
+    /// <paramref name="runtimeId"/>, found by hit-testing a point inside the element and
+    /// walking up. Returns null when the point lands outside that element, for example
+    /// because another window covers it, so callers can fall back to a full search.
+    /// </summary>
+    public static long? TryFindTopLevelWindowHandle(int[] runtimeId, int x, int y) => RunInSta<long?>(() =>
+    {
+        if (runtimeId.Length == 0)
+        {
+            return null;
+        }
+
+        IUIAutomation automation = CreateAutomation();
+        IUIAutomationElement? root = null;
+        IUIAutomationTreeWalker? walker = null;
+        IUIAutomationElement? current = null;
+
+        try
+        {
+            root = automation.GetRootElement();
+            walker = automation.RawViewWalker;
+            current = automation.ElementFromPoint(new tagPOINT { x = x, y = y });
+            var matched = false;
+            for (var depth = 0; current is not null && depth < 256; depth++)
+            {
+                matched |= ReadRuntimeId(current).AsSpan().SequenceEqual(runtimeId);
+                var parent = walker.GetParentElement(current);
+                if (parent is null)
+                {
+                    return null;
+                }
+
+                if (automation.CompareElements(parent, root) != 0)
+                {
+                    FinalRelease(parent);
+                    var handle = matched ? TryRead(() => current.CurrentNativeWindowHandle.ToInt64(), 0L) : 0L;
+                    return handle == 0 ? null : handle;
+                }
+
+                FinalRelease(current);
+                current = parent;
+            }
+
+            return null;
+        }
+        catch (COMException)
+        {
+            return null;
+        }
+        finally
+        {
+            FinalRelease(current);
+            FinalRelease(walker);
+            FinalRelease(root);
             FinalRelease(automation);
         }
     });
@@ -1243,6 +1565,7 @@ public static class UiAutomationBootstrap
         || !string.IsNullOrWhiteSpace(request.FrameworkId)
         || request.ControlType.HasValue
         || request.ProcessId.HasValue
+        || request.RuntimeId is { Length: > 0 }
         // A request carrying only negative criteria is still a request. Treating it
         // as "no locator" would silently resolve to the search origin instead.
         || !string.IsNullOrWhiteSpace(request.NotName)
@@ -1284,6 +1607,11 @@ public static class UiAutomationBootstrap
             if (request.ProcessId.HasValue)
             {
                 conditions.Add(automation.CreatePropertyCondition(UIA_PropertyIds.UIA_ProcessIdPropertyId, request.ProcessId.Value));
+            }
+
+            if (request.RuntimeId is { Length: > 0 } runtimeId)
+            {
+                conditions.Add(automation.CreatePropertyCondition(UIA_PropertyIds.UIA_RuntimeIdPropertyId, runtimeId));
             }
 
             AddNegatedCondition(automation, conditions, UIA_PropertyIds.UIA_NamePropertyId, request.NotName);
@@ -1454,6 +1782,153 @@ public static class UiAutomationBootstrap
 
         return cacheRequest;
     }
+
+    private static readonly int[] SummaryPropertyIds =
+    [
+        UIA_PropertyIds.UIA_RuntimeIdPropertyId,
+        UIA_PropertyIds.UIA_NamePropertyId,
+        UIA_PropertyIds.UIA_ClassNamePropertyId,
+        UIA_PropertyIds.UIA_ControlTypePropertyId,
+        UIA_PropertyIds.UIA_LocalizedControlTypePropertyId,
+        UIA_PropertyIds.UIA_AutomationIdPropertyId,
+        UIA_PropertyIds.UIA_FrameworkIdPropertyId,
+        UIA_PropertyIds.UIA_ProcessIdPropertyId,
+        UIA_PropertyIds.UIA_IsEnabledPropertyId,
+        UIA_PropertyIds.UIA_IsOffscreenPropertyId,
+        UIA_PropertyIds.UIA_IsPasswordPropertyId,
+        UIA_PropertyIds.UIA_IsKeyboardFocusablePropertyId,
+        UIA_PropertyIds.UIA_HasKeyboardFocusPropertyId,
+        UIA_PropertyIds.UIA_NativeWindowHandlePropertyId,
+        UIA_PropertyIds.UIA_BoundingRectanglePropertyId,
+        UIA_PropertyIds.UIA_LabeledByPropertyId,
+        UIA_PropertyIds.UIA_LegacyIAccessibleNamePropertyId,
+        UIA_PropertyIds.UIA_LegacyIAccessibleRolePropertyId
+    ];
+
+    private static readonly (int PropertyId, string Pattern)[] SummaryPatternProperties =
+    [
+        (UIA_PropertyIds.UIA_IsInvokePatternAvailablePropertyId, "Invoke"),
+        (UIA_PropertyIds.UIA_IsTogglePatternAvailablePropertyId, "Toggle"),
+        (UIA_PropertyIds.UIA_IsExpandCollapsePatternAvailablePropertyId, "ExpandCollapse"),
+        (UIA_PropertyIds.UIA_IsSelectionItemPatternAvailablePropertyId, "SelectionItem"),
+        (UIA_PropertyIds.UIA_IsSelectionPatternAvailablePropertyId, "Selection"),
+        (UIA_PropertyIds.UIA_IsValuePatternAvailablePropertyId, "Value"),
+        (UIA_PropertyIds.UIA_IsRangeValuePatternAvailablePropertyId, "RangeValue"),
+        (UIA_PropertyIds.UIA_IsScrollPatternAvailablePropertyId, "Scroll"),
+        (UIA_PropertyIds.UIA_IsScrollItemPatternAvailablePropertyId, "ScrollItem"),
+        (UIA_PropertyIds.UIA_IsTextPatternAvailablePropertyId, "Text"),
+        (UIA_PropertyIds.UIA_IsWindowPatternAvailablePropertyId, "Window"),
+        (UIA_PropertyIds.UIA_IsGridPatternAvailablePropertyId, "Grid"),
+        (UIA_PropertyIds.UIA_IsTablePatternAvailablePropertyId, "Table"),
+        (UIA_PropertyIds.UIA_IsLegacyIAccessiblePatternAvailablePropertyId, "LegacyIAccessible")
+    ];
+
+    private static IUIAutomationCacheRequest BuildSummaryCacheRequest(IUIAutomation automation, out bool cachesDialog)
+    {
+        var cacheRequest = automation.CreateCacheRequest();
+        cacheRequest.TreeScope = ParseTreeScope("element");
+        cacheRequest.TreeFilter = automation.RawViewCondition;
+        cacheRequest.AutomationElementMode = AutomationElementMode.AutomationElementMode_Full;
+
+        foreach (var propertyId in SummaryPropertyIds)
+        {
+            cacheRequest.AddProperty(propertyId);
+        }
+
+        foreach (var (propertyId, _) in SummaryPatternProperties)
+        {
+            cacheRequest.AddProperty(propertyId);
+        }
+
+        // IsDialog exists from Windows 10 1809 on; older builds reject the property id.
+        try
+        {
+            cacheRequest.AddProperty(UIA_PropertyIds.UIA_IsDialogPropertyId);
+            cachesDialog = true;
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException)
+        {
+            cachesDialog = false;
+        }
+
+        return cacheRequest;
+    }
+
+    /// <summary>
+    /// Projects a summary from cached values only, except for the label, whose identity is
+    /// read live because a cached element reference carries no properties of its own.
+    /// Name and control type fall back like <see cref="ReadElementInfo"/> does.
+    /// </summary>
+    private static UiAutomationElementSummary ReadElementSummary(IUIAutomationElement element, bool cachesDialog)
+    {
+        var patterns = new List<string>(SummaryPatternProperties.Length);
+        foreach (var (propertyId, pattern) in SummaryPatternProperties)
+        {
+            if (ReadCachedValue(element, propertyId) is true)
+            {
+                patterns.Add(pattern);
+            }
+        }
+
+        var hasLegacy = patterns.Contains("LegacyIAccessible");
+        var labeledBy = ReadElementReference(() => TryRead(() => element.CachedLabeledBy, null));
+
+        var name = TryRead(() => element.CachedName, string.Empty) ?? string.Empty;
+        var nameSource = "uia";
+        if (string.IsNullOrEmpty(name)
+            && hasLegacy
+            && ReadCachedValue(element, UIA_PropertyIds.UIA_LegacyIAccessibleNamePropertyId) is string { Length: > 0 } legacyName)
+        {
+            name = legacyName;
+            nameSource = "legacy";
+        }
+
+        if (string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(labeledBy?.Name))
+        {
+            name = labeledBy!.Name;
+            nameSource = "labeledBy";
+        }
+
+        var localizedControlType = TryRead(() => element.CachedLocalizedControlType, string.Empty) ?? string.Empty;
+        if (string.IsNullOrEmpty(localizedControlType) && hasLegacy)
+        {
+            var role = ReadCachedValue(element, UIA_PropertyIds.UIA_LegacyIAccessibleRolePropertyId) switch
+            {
+                int signed when signed >= 0 => (uint)signed,
+                uint unsigned => unsigned,
+                _ => 0u
+            };
+            localizedControlType = MsaaRoleName(role);
+        }
+
+        return new UiAutomationElementSummary
+        {
+            Name = name,
+            NameSource = nameSource,
+            ClassName = TryRead(() => element.CachedClassName, string.Empty) ?? string.Empty,
+            ControlType = TryRead(() => element.CachedControlType, 0),
+            LocalizedControlType = localizedControlType,
+            AutomationId = TryRead(() => element.CachedAutomationId, string.Empty) ?? string.Empty,
+            FrameworkId = TryRead(() => element.CachedFrameworkId, string.Empty) ?? string.Empty,
+            ProcessId = TryRead(() => element.CachedProcessId, 0),
+            IsEnabled = TryRead(() => element.CachedIsEnabled != 0, false),
+            IsOffscreen = TryRead(() => element.CachedIsOffscreen != 0, false),
+            IsPassword = TryRead(() => element.CachedIsPassword != 0, false),
+            IsKeyboardFocusable = TryRead(() => element.CachedIsKeyboardFocusable != 0, false),
+            HasKeyboardFocus = TryRead(() => element.CachedHasKeyboardFocus != 0, false),
+            IsDialog = cachesDialog && ReadCachedValue(element, UIA_PropertyIds.UIA_IsDialogPropertyId) is bool isDialog
+                ? isDialog
+                : null,
+            NativeWindowHandle = TryRead(() => element.CachedNativeWindowHandle.ToInt64(), 0L),
+            BoundingRectangle = TryRead(() => ToRect(element.CachedBoundingRectangle), new UiAutomationRect()),
+            RuntimeId = ReadCachedValue(element, UIA_PropertyIds.UIA_RuntimeIdPropertyId) as int[] ?? ReadRuntimeId(element),
+            Patterns = [.. patterns],
+            LabeledBy = labeledBy
+        };
+    }
+
+    private static object? ReadCachedValue(IUIAutomationElement element, int propertyId) =>
+        TryRead<object?>(() => element.GetCachedPropertyValue(propertyId), null);
 
     private static IUIAutomationCondition ParseViewCondition(IUIAutomation automation, string? view) => (view ?? "control").Trim().ToLowerInvariant() switch
     {

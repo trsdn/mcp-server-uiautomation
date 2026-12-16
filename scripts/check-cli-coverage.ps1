@@ -69,19 +69,34 @@ if ($verbs.Count -eq 0) {
     exit 1
 }
 
-# CLI commands are the arms of the top-level command switch; MCP tools are
-# declared by attribute.
-$cliCommands = [regex]::Matches($cli, '(?m)^\s{8}"([a-z][a-z0-9-]*)"(?:\s+or\s+"[^"]+")*\s*=>') |
+# CLI commands are the arms of the ExecuteAsync command dispatcher; MCP tools are
+# declared by attribute. Scope the search to the dispatcher so other string
+# switches in the file cannot inflate the list. Decision configuration is CLI-only, and
+# `batch` is a runner handled before the dispatcher, so neither counts toward
+# MCP parity. `service` manages the CLI's background process and is handled
+# before the dispatcher as well.
+$dispatcher = [regex]::Match(
+    $cli,
+    'ExecuteAsync\(string command, CliInput input, CliContext context, UiAutomationService service\) => command switch.*?^\};',
+    'Singleline, Multiline')
+if (-not $dispatcher.Success) {
+    Write-Host "Could not locate the ExecuteAsync command dispatcher. The parser needs updating." -ForegroundColor Red
+    exit 1
+}
+
+$cliOnlyCommands = @('decision')
+$allCliCommands = [regex]::Matches($dispatcher.Value, '(?m)^\s{4}"([a-z][a-z0-9-]*)"(?:\s+or\s+"[^"]+")*\s*=>') |
     ForEach-Object { $_.Groups[1].Value } |
     Where-Object { $_ -notin @('help', 'version') } |
     Sort-Object -Unique
+$cliCommands = $allCliCommands | Where-Object { $_ -notin $cliOnlyCommands }
 $mcpTools = [regex]::Matches($mcp, 'McpServerTool\(Name = "([a-z_0-9]+)"\)') |
     ForEach-Object { $_.Groups[1].Value } |
     Sort-Object -Unique
 
 Write-Host ""
 Write-Host "Action verbs implemented : $($verbs.Count)"
-Write-Host "CLI commands             : $($cliCommands.Count)"
+Write-Host "CLI commands             : $($cliCommands.Count) (+ CLI-only: $(($allCliCommands | Where-Object { $_ -in $cliOnlyCommands }) -join ', '))"
 Write-Host "MCP tools                : $($mcpTools.Count)"
 Write-Host ""
 
@@ -89,7 +104,7 @@ $failures = @()
 
 # 1. Every implemented verb must appear in the CLI help text. The help text is
 #    the CLI's only documentation and it has drifted before.
-$helpText = [regex]::Match($cli, 'static void WriteHelp\(\).*?^\}', 'Singleline, Multiline').Value
+$helpText = [regex]::Match($cli, 'static void WriteHelp\(TextWriter output\).*?^\}', 'Singleline, Multiline').Value
 if (-not $helpText) {
     Write-Host "Could not locate WriteHelp(). The parser needs updating." -ForegroundColor Red
     exit 1

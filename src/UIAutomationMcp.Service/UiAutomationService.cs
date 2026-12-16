@@ -29,6 +29,11 @@ public sealed class UiAutomationService
 
     public IReadOnlyList<UiAutomationElementInfo> FindAll(UiAutomationSearchRequest request) => UiAutomationBootstrap.FindAll(request);
 
+    public IReadOnlyList<UiAutomationElementSummary> FindSummaries(UiAutomationSearchRequest request) => UiAutomationBootstrap.FindSummaries(request);
+
+    public long? TryFindTopLevelWindowHandle(int[] runtimeId, int x, int y) =>
+        UiAutomationBootstrap.TryFindTopLevelWindowHandle(runtimeId, x, y);
+
     public IReadOnlyList<UiAutomationElementInfo> ListChildren(UiAutomationLocateRequest locator, string view = "control", int maxResults = 50) =>
         UiAutomationBootstrap.ListChildren(locator, view, maxResults);
 

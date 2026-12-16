@@ -24,4 +24,8 @@
     <ProjectReference Include="..\..\src\UIAutomationMcp.CLI\UIAutomationMcp.CLI.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\..\src\UIAutomationMcp.CLI.Native\NativeClientRouter.cs" Link="NativeClientRouter.cs" />
+  </ItemGroup>
+
 </Project>
