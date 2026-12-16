@@ -229,7 +229,10 @@ static UiAutomationActionRequest BuildActionRequest(CliInput input)
         SecondNumberValue = TryParseDouble(secondValue ?? input.GetOption("--second-number")),
         IntValue = TryParseInt(input.GetOption("--int")),
         MatchCase = input.HasFlag("--match-case"),
-        SearchBackward = input.HasFlag("--find-backward")
+        SearchBackward = input.HasFlag("--find-backward"),
+        Foreground = input.HasFlag("--foreground"),
+        Replace = input.HasFlag("--replace"),
+        AtCaret = input.HasFlag("--at-caret")
     };
 }
 
@@ -312,7 +315,17 @@ static void WriteHelp(TextWriter output)
     output.WriteLine("  selection [locator flags]");
     output.WriteLine("  table [locator flags] [--max-rows <n>] [--max-columns <n>]");
     output.WriteLine("    reads a Grid/Table control as a cell matrix (defaults: 50 rows, 25 columns)");
-    output.WriteLine("  action <focus|invoke|set-value|expand|collapse|toggle|select|add-to-selection|remove-from-selection|maximize|minimize|restore|close|move|resize|rotate|scroll|scroll-percent|scroll-into-view|select-text|move-caret|scroll-text-into-view|set-range-value|set-view|dock|realize|default-action> [values] [locator flags]");
+    output.WriteLine("  action <focus|invoke|set-value|type|press|expand|collapse|toggle|select|add-to-selection|remove-from-selection|maximize|minimize|restore|close|move|resize|rotate|scroll|scroll-percent|scroll-into-view|select-text|move-caret|scroll-text-into-view|set-range-value|set-view|dock|realize|default-action> [values] [locator flags]");
+    output.WriteLine("    set-value <text>               sets the Value pattern and reads it back; fails when the control ignores it");
+    output.WriteLine("    type <text> [--replace|--at-caret] [--foreground]   types like a user; \\n is Enter, \\t is Tab");
+    output.WriteLine("    press <keys> [--foreground]    presses keys or chords: \"Enter\", \"Ctrl+A Delete\", \"Shift+Tab\", F1-F24");
+    output.WriteLine("    type appends after the existing text; --replace replaces it, --at-caret inserts at the caret or");
+    output.WriteLine("      selection (after select-text or move-caret)");
+    output.WriteLine("    --foreground                   keys go through SendInput: the window comes forward, the element is focused,");
+    output.WriteLine("                                   the keys are sent and the previous window is restored. Without it keys are");
+    output.WriteLine("                                   posted to the control's own window without touching the foreground; that");
+    output.WriteLine("                                   fails fast for Chromium/Electron and for elements without their own window,");
+    output.WriteLine("                                   and modifier chords always need --foreground");
     output.WriteLine("    rotate <degrees>               rotates a Transform control; fails naming the capability when canRotate is false");
     output.WriteLine("    scroll-into-view               asks the container to bring the element into view (ScrollItem); pairs with realize");
     output.WriteLine("    select-text <text> | --int <startOffset> [--number <length>]   selects a run of text");
@@ -329,7 +342,7 @@ static void WriteHelp(TextWriter output)
     output.WriteLine("    selects from bounded UI elements; acts only when --action is explicit and the target is enabled, visible, and unique");
     output.WriteLine("  verify --expect <condition> [locator flags] [--allow-cloud]");
     output.WriteLine("    assesses a UI state against observed element metadata");
-    output.WriteLine("  run --goal <intent> --handle <hwnd> [--steps <JSON array>] [--values <JSON>] [--max-steps <1..20>] [--allow-cloud]");
+    output.WriteLine("  run --goal <intent> --handle <hwnd> [--steps <JSON array>] [--values <JSON>] [--max-steps <1..20>] [--foreground] [--allow-cloud]");
     output.WriteLine("    runs a multi-step journey locally: observe numbered controls, decide, act, wait until settled, repeat;");
     output.WriteLine("    --steps [\"type the order number\",\"click Find\"] gives the order (one control action each, recommended);");
     output.WriteLine("    without --steps the model infers the order and abstains when several actions fit equally.");
@@ -337,6 +350,8 @@ static void WriteHelp(TextWriter output)
     output.WriteLine("    --escalate auto|none|<model>: when the fast model is unsure, re-ask that step once with a slower model");
     output.WriteLine("      (auto = Luna behind the default System One endpoint); results show escalations and the deciding model");
     output.WriteLine("    --values {\"query\":\"text\"} names text the run may type; only slot names reach the model, never the text");
+    output.WriteLine("    a field that ignores set-value is typed into instead (type --replace); --foreground lets that typing");
+    output.WriteLine("      bring the window forward briefly when background keys are refused or do not arrive");
     output.WriteLine("    pick, verify and run are off until `decision enable`; they support --model <ms11|luna|model-id> [--account <gh-user>] [--threshold <0.5..1>] [--max-results <1..50>]");
     output.WriteLine("    --allow-cloud                   required unless the endpoint is loopback; sends the goal/expectation and limited UI element metadata");
     output.WriteLine("  decision [status|enable|disable|reset]");
@@ -401,6 +416,9 @@ internal sealed class CliInput : IDecisionOptions
         "--find-backward",
         "--no-virtualized",
         "--allow-cloud",
+        "--foreground",
+        "--replace",
+        "--at-caret",
         "--cache",
         "--compact",
         "--quiet",

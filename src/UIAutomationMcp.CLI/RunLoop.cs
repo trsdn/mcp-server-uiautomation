@@ -51,7 +51,8 @@ internal static partial class RunLoop
         double Threshold = 0.75,
         int SettleTimeoutMs = 2000,
         int SettlePollMs = 50,
-        IReadOnlyList<string>? Steps = null);
+        IReadOnlyList<string>? Steps = null,
+        bool AllowForegroundInput = false);
 
     internal sealed record Option(string Id, string Label, Control Control, string Verb, string? Slot);
 
@@ -528,7 +529,7 @@ internal static partial class RunLoop
     /// cached UI Automation search; the owned popup is found with a single Win32 call rather than
     /// a desktop-wide search.
     /// </summary>
-    internal sealed partial class UiaDriver(UiAutomationService service, long handle) : IExecutionSessionDriver
+    internal sealed partial class UiaDriver(UiAutomationService service, long handle, bool allowForegroundInput = false) : IExecutionSessionDriver
     {
         private const int MaxElementsPerWindow = 400;
         private const uint EnabledPopup = 6;
@@ -617,16 +618,59 @@ internal static partial class RunLoop
 
             try
             {
-                return service.PerformAction(new UiAutomationActionRequest
+                try
                 {
-                    Action = verb,
-                    Locator = locator,
-                    StringValue = value
-                });
+                    return service.PerformAction(new UiAutomationActionRequest
+                    {
+                        Action = verb,
+                        Locator = locator,
+                        StringValue = value
+                    });
+                }
+                catch (UiAutomationValueNotAppliedException) when (verb == "set-value" && !string.IsNullOrEmpty(value))
+                {
+                    return TypeInstead(locator, value);
+                }
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("could not be found", StringComparison.OrdinalIgnoreCase))
             {
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Rich editors and web text boxes ignore programmatic values; type the text instead. Every
+        /// attempt replaces the whole content, so a background attempt that arrives late cannot
+        /// double the text after the foreground retry.
+        /// </summary>
+        private UiAutomationActionResult TypeInstead(UiAutomationLocateRequest locator, string value)
+        {
+            try
+            {
+                return service.PerformAction(new UiAutomationActionRequest
+                {
+                    Action = "type",
+                    Locator = locator,
+                    StringValue = value,
+                    Replace = true
+                });
+            }
+            catch (UiAutomationInputNotDeliveredException) when (allowForegroundInput)
+            {
+                return service.PerformAction(new UiAutomationActionRequest
+                {
+                    Action = "type",
+                    Locator = locator,
+                    StringValue = value,
+                    Replace = true,
+                    Foreground = true
+                });
+            }
+            catch (UiAutomationInputNotDeliveredException ex)
+            {
+                throw new InvalidOperationException(
+                    "The field ignores set-value and background typing did not reach it. Allow foreground typing for this run "
+                    + "(--foreground, or foreground: true) to let it bring the window forward briefly. " + ex.Message, ex);
             }
         }
     }
@@ -638,7 +682,7 @@ internal static partial class RunLoop
         if (handle == 0) throw new ArgumentException("A window handle is required.");
         var client = new DecisionModelClient(endpoint, environment: environment);
         client.PrefetchCredentials(cancellationToken);
-        return RunAsync(new UiaDriver(service, handle), settings,
+        return RunAsync(new UiaDriver(service, handle, settings.AllowForegroundInput), settings,
             (context, questions, token) => client.ChooseManyAsync(context, questions, token),
             cancellationToken, Escalation(escalation, environment, cancellationToken));
     }
@@ -655,7 +699,8 @@ internal static partial class RunLoop
             ? int.Parse(stepsText, CultureInfo.InvariantCulture)
             : 8;
         var settings = new Settings(input.RequireOption("--goal"), ParseValues(input.GetOption("--values")),
-            maxSteps, DecisionCommands.ParseThreshold(input), Steps: ParseSteps(input.GetOption("--steps")));
+            maxSteps, DecisionCommands.ParseThreshold(input), Steps: ParseSteps(input.GetOption("--steps")),
+            AllowForegroundInput: input.HasFlag("--foreground"));
         var escalation = ResolveEscalation(state, endpoint, input.HasFlag("--allow-cloud"), input.GetOption("--escalate"));
         return RunAsync(service, endpoint, handle, settings, environment, cancellationToken, escalation);
     }

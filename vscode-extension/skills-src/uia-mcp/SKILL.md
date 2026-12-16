@@ -18,7 +18,7 @@ Best for:
 - reading text and selection state, including caret offset, annotations, and TextChild containers
 - reading tabular controls as a cell matrix with row and column headers
 - waiting for focus, automation, property, structure, or text-edit events
-- running supported actions such as focus, invoke, set-value, toggle, expand/collapse, window state changes, move/resize, scroll, range-value updates, view switching, docking, realizing virtualized items, and MSAA default actions
+- running supported actions such as focus, invoke, set-value (verified by reading the value back), keyboard input (`type`, `press`; background by default, `foreground: true` only with the user's consent and required for Chromium/Electron content), toggle, expand/collapse, window state changes, move/resize, scroll, range-value updates, view switching, docking, realizing virtualized items, and MSAA default actions
 
 Useful MCP workflows:
 

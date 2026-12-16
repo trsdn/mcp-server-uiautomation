@@ -42,7 +42,7 @@ For web pages use the separate `mcp-edge` server (`edge_run`), not UIA on a brow
 | `uia_text` | Document text, selection, caret, annotations, IME state, TextChild |
 | `uia_selection` | Selection container state |
 | `uia_table` | Read a Grid/Table control as a cell matrix with headers |
-| `uia_action` | Invoke, focus, toggle, expand, scroll, move, resize, and more |
+| `uia_action` | Invoke, focus, set-value, type, press, toggle, expand, scroll, move, resize, and more |
 | `uia_wait_event` | One-shot wait for a UI Automation event |
 
 ## The locator model
@@ -72,6 +72,21 @@ got a native UI Automation provider, so they look near-empty: generic control
 types, missing names, no usable actions. The data is on the other side of the
 bridge. Check `legacyAccessiblePattern`, and drive them with `uia_action`
 `default-action` when they support no modern actionable pattern.
+
+## Typing and keys
+
+`set-value` reads the value back and fails with "ignores programmatic values"
+when a rich editor or web app keeps its old content; use `type` then.
+`uia_action` `type` appends `value` after the existing text (`replace: true`
+replaces it, `atCaret: true` inserts at the caret after `select-text` or
+`move-caret`); `press` takes keys or chords such as `"Enter"` or
+`"Ctrl+A Delete"`. Both post to the control's own window in the background and
+check that it changed. `foreground: true` uses real keyboard input and briefly
+brings the window forward; it interrupts the user, so use it only when the
+user allows it. Chromium and Electron content (browsers, Teams, VS Code),
+modifier chords and Tab always need it; the background call fails before
+sending anything and says so. `uia_run` types into fields that ignore
+`set-value` and accepts `foreground: true` for the same reason.
 
 ## Reading the output
 

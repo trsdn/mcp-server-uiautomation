@@ -111,6 +111,8 @@ realize come back with `isUnavailable: true` rather than aborting the read.
 ```powershell
 uiamcp action invoke --name "OK"
 uiamcp action set-value "hello" --automation-id "SearchBox"
+uiamcp action type " world" --automation-id "SearchBox"
+uiamcp action press "Enter" --automation-id "SearchBox"
 uiamcp action toggle --name "Show hidden files"
 uiamcp action expand --name "Documents"
 uiamcp action select --name "Report 0350"
@@ -170,11 +172,34 @@ deterministic locators and local `uiamcp action` when they suffice. Results
 include `timingsMs` (search, decision, resolve, action, total) so you can see
 where the time went.
 
-Full verb list: `focus`, `invoke`, `set-value`, `expand`, `collapse`, `toggle`,
-`select`, `add-to-selection`, `remove-from-selection`, `maximize`, `minimize`,
-`restore`, `close`, `move`, `resize`, `rotate`, `scroll`, `scroll-percent`,
-`scroll-into-view`, `set-range-value`, `set-view`, `dock`, `realize`,
+Full verb list: `focus`, `invoke`, `set-value`, `type`, `press`, `expand`,
+`collapse`, `toggle`, `select`, `add-to-selection`, `remove-from-selection`,
+`maximize`, `minimize`, `restore`, `close`, `move`, `resize`, `rotate`,
+`scroll`, `scroll-percent`, `scroll-into-view`, `select-text`, `move-caret`,
+`scroll-text-into-view`, `set-range-value`, `set-view`, `dock`, `realize`,
 `default-action`.
+
+### Keyboard
+
+`set-value` reads the value back and fails with "ignores programmatic values"
+when a rich editor or web app keeps its old content. Then type instead:
+
+- `type <text>` appends after the existing text; `--replace` replaces it,
+  `--at-caret` inserts at the caret or selection (after `select-text` or
+  `move-caret`). `\n` is Enter, `\t` is Tab.
+- `press <keys>` presses keys or chords: `"Enter"`, `"Ctrl+A Delete"`,
+  `"Shift+Tab"`, `F1`-`F24`.
+- Both run in the background by default: keys are posted to the control's own
+  window and the foreground stays untouched. Each call checks that the control
+  changed and says so when it did not.
+- `--foreground` uses real keyboard input: the window comes forward, the
+  element is focused, the keys are sent and the previous window is restored.
+  It interrupts the user, so use it only when the user allows it. Chromium and
+  Electron content (browsers, Teams, VS Code, Scout), modifier chords, Tab and
+  elements without a window of their own always need it; the background call
+  fails before sending anything and says so.
+- In `run`, a field that ignores `set-value` is typed into with `--replace`;
+  pass `--foreground` to `run` to allow that typing to use real keys.
 
 Two that are easy to miss:
 

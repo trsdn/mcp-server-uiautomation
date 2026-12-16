@@ -8,7 +8,7 @@ namespace UIAutomationMcp.ComInterop;
 /// <summary>
 /// Provides typed access to the Windows UI Automation COM coclasses.
 /// </summary>
-public static class UiAutomationBootstrap
+public static partial class UiAutomationBootstrap
 {
     private static readonly AsyncLocal<ExecutionSession?> ActiveExecutionSession = new();
 
@@ -1142,6 +1142,8 @@ public static class UiAutomationBootstrap
                 "focus" => PerformFocus(element!),
                 "invoke" => PerformInvoke(element!),
                 "set-value" => PerformSetValue(element!, request.StringValue),
+                "type" => PerformType(automation, element!, request.StringValue, TypePositionOf(request), request.Foreground),
+                "press" => PerformPress(automation, element!, request.StringValue, request.Foreground),
                 "expand" => PerformExpandCollapse(element!, expand: true),
                 "collapse" => PerformExpandCollapse(element!, expand: false),
                 "toggle" => PerformToggle(element!),
@@ -3581,8 +3583,10 @@ public static class UiAutomationBootstrap
 
         try
         {
-            pattern.SetValue(value ?? string.Empty);
-            return "Value updated.";
+            var target = value ?? string.Empty;
+            var before = TryRead(() => element.CurrentIsPassword != 0, false) ? null : TryRead<string?>(() => pattern.CurrentValue, null);
+            pattern.SetValue(target);
+            return VerifyValue(before, target, () => TryRead<string?>(() => pattern.CurrentValue, null), "Value updated.");
         }
         finally
         {
@@ -3597,8 +3601,11 @@ public static class UiAutomationBootstrap
 
         try
         {
-            legacy.SetValue(value ?? string.Empty);
-            return "Value updated through the LegacyIAccessible pattern.";
+            var target = value ?? string.Empty;
+            var before = TryRead(() => element.CurrentIsPassword != 0, false) ? null : TryRead<string?>(() => legacy.CurrentValue, null);
+            legacy.SetValue(target);
+            return VerifyValue(before, target, () => TryRead<string?>(() => legacy.CurrentValue, null),
+                "Value updated through the LegacyIAccessible pattern.");
         }
         finally
         {

@@ -37,11 +37,13 @@ public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutom
             WindowSearch(handle, controlType, maxResults), threshold, null, cancellationToken));
 
     [McpServerTool(Name = "uia_run")]
-    [Description("Complete a multi-step UI journey in one call: the server repeatedly observes the window's controls, asks the decision model for the next action, acts and waits for the UI to settle. Stable targets are reused only within this run and only after checking their live runtime ID and state; every new observation invalidates the prior target set. Prefer passing steps (ordered sub-steps you planned, one control action each); without steps the model infers the order from the goal and may abstain when several actions fit. Use instead of many uia_pick calls. values maps slot names to text the run may type; only slot names reach the model. Stops on abstention, stale or duplicate targets, repeated actions or maxSteps. Cloud use requires permission to send the goal, steps, control labels and visible texts.")]
+    [Description("Complete a multi-step UI journey in one call: the server repeatedly observes the window's controls, asks the decision model for the next action, acts and waits for the UI to settle. Stable targets are reused only within this run and only after checking their live runtime ID and state; every new observation invalidates the prior target set. Prefer passing steps (ordered sub-steps you planned, one control action each); without steps the model infers the order from the goal and may abstain when several actions fit. Use instead of many uia_pick calls. values maps slot names to text the run may type; only slot names reach the model.     Stops on abstention, stale or duplicate targets, repeated actions or maxSteps. A field that ignores set-value is typed into instead; foreground: true lets that typing bring the window forward briefly (only with the user's consent to touch the desktop). Cloud use requires permission to send the goal, steps, control labels and visible texts.")]
     public Task<string> Run(string goal, long handle, string[]? steps = null, JsonElement? values = null, int maxSteps = 8,
-        double threshold = 0.75, bool allowCloud = false, string? escalate = null, CancellationToken cancellationToken = default) =>
+            double threshold = 0.75, bool allowCloud = false, string? escalate = null, bool foreground = false,
+            CancellationToken cancellationToken = default) =>
         DecideAsync(allowCloud, endpoint => RunLoop.RunAsync(service, endpoint, handle,
-            new RunLoop.Settings(goal, RunLoop.ParseValues(values?.GetRawText()), maxSteps, threshold, Steps: steps),
+                new RunLoop.Settings(goal, RunLoop.ParseValues(values?.GetRawText()), maxSteps, threshold, Steps: steps,
+                    AllowForegroundInput: foreground),
             null, cancellationToken, RunLoop.ResolveEscalation(DecisionConfiguration.Load(), endpoint, allowCloud, escalate)));
 
     private static UiAutomationSearchRequest WindowSearch(long handle, int? controlType, int maxResults)
@@ -345,6 +347,7 @@ public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutom
         }));
 
     [McpServerTool(Name = "uia_action")]
+    [Description("Perform a UI Automation action on one located element. set-value writes the Value pattern and fails when the control ignores it. type (value = text, \\n is Enter, \\t is Tab) appends after the existing text; replace: true replaces it, atCaret: true inserts at the caret or selection. press (value = keys such as \"Enter\" or \"Ctrl+A Delete\") presses keys. type and press send real keys: by default they are posted to the control's own window without changing the foreground, which fails fast for Chromium/Electron content and elements without their own window. foreground: true brings the window forward briefly, focuses the element, sends the keys with SendInput and restores the previous window; only use it when the user allows the desktop to be touched.")]
     public string Action(
         string action,
         string? value = null,
@@ -367,7 +370,10 @@ public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutom
         string scope = "subtree",
         bool realizeVirtualized = true,
         bool matchCase = false,
-        bool findBackward = false) =>
+        bool findBackward = false,
+        bool foreground = false,
+        bool replace = false,
+        bool atCaret = false) =>
         Execute(() => service.PerformAction(new UiAutomationActionRequest
         {
             Action = action,
@@ -378,7 +384,10 @@ public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutom
             SecondNumberValue = secondNumber,
             IntValue = intValue,
             MatchCase = matchCase,
-            SearchBackward = findBackward
+            SearchBackward = findBackward,
+            Foreground = foreground,
+            Replace = replace,
+            AtCaret = atCaret
         }));
 
     private static UiAutomationLocateRequest CreateLocateRequest(

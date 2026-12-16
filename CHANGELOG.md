@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `action type` and `action press` (`uia_action` `type`/`press`) enter text and keys like a user. By default
+  they post to the control's own window without touching the foreground and check that the control changed.
+  `type` appends; `--replace` replaces the text and `--at-caret` inserts at the caret or selection. Real
+  keyboard input needs `--foreground` (`foreground: true`); Chromium/Electron content, modifier chords and
+  Tab are refused in the background before anything is sent, with a hint to retry in the foreground.
+- `run`/`uia_run` type into a field that ignores `set-value` (`type --replace`); `--foreground` allows real
+  keys for that fallback.
 - `run`/`uia_run` escalate an uncertain step once to a slower model (`--escalate auto` = Luna behind System One).
 - Typing fields are one option each in `run`; the value slot is a second question in the same request when
   several values exist. Browser journeys live in the separate mcp-server-edge (`edgecli` / `mcp-edge`).
@@ -105,6 +112,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   remain unchanged.
 
 ### Fixed
+- `set-value` reported "Value updated." for controls that ignore programmatic values (rich editors, React
+  inputs such as Scout's message box). It now reads the value back and fails with a hint to `type --replace`.
 - A race condition in every one-shot event handler. The captured sender was touched by
   both the UI Automation callback thread and the waiting STA thread without
   synchronisation, which produced an intermittent `NullReferenceException` under a burst
