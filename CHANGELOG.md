@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `type` appends; `--replace` replaces the text and `--at-caret` inserts at the caret or selection. Real
   keyboard input needs `--foreground` (`foreground: true`); Chromium/Electron content, modifier chords and
   Tab are refused in the background before anything is sent, with a hint to retry in the foreground.
+  Only the text before the first Enter or Tab is checked, and the keys from there on are sent only after it
+  arrived, so a submit never follows lost text and a field that Enter clears is not reported as failed.
+  Foreground input is serialized desktop-wide (mutex `Local\uiamcp-foreground-input`) across the MCP server,
+  the CLI and its daemon. In the foreground, classic Win32 edit controls get their selection through
+  `EM_SETSEL` (they ignore Ctrl+A), `--replace` is checked against the final content, and grids or lists
+  are refused for `--replace` and append before a key is sent. The CLI types `\n` literally; use a real line
+  break (PowerShell `` "`n" ``).
 - `run`/`uia_run` type into a field that ignores `set-value` (`type --replace`); `--foreground` allows real
   keys for that fallback.
 - `run`/`uia_run` escalate an uncertain step once to a slower model (`--escalate auto` = Luna behind System One).

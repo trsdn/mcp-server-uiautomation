@@ -38,20 +38,30 @@ public class KeyboardForm : Form
         Text = "Keyboard (test fixture)";
         StartPosition = FormStartPosition.Manual;
         var area = Screen.PrimaryScreen.WorkingArea;
-        Size = new Size(420, 260);
-        Location = new Point(area.Right - 430, area.Bottom - 270);
+        Size = new Size(420, 300);
+        Location = new Point(area.Right - 430, area.Bottom - 310);
 
         var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
         Controls.Add(flow);
         var notes = new TextBox { Name = "notes", AccessibleName = "Notes", Width = 300 };
         var locked = new StubbornTextBox { Name = "locked", AccessibleName = "Locked notes", Width = 300 };
         var shortcut = new TextBox { Name = "shortcut", AccessibleName = "Shortcut field", Width = 300 };
+        var chat = new TextBox { Name = "chat", AccessibleName = "Chat box", Width = 300 };
         var status = new Label { Text = "No key yet", Width = 380, AutoSize = false, Height = 20 };
-        flow.Controls.AddRange(new Control[] { notes, locked, shortcut, status });
+        flow.Controls.AddRange(new Control[] { notes, locked, shortcut, chat, status });
 
         shortcut.KeyDown += (s, e) =>
         {
             status.Text = "Key " + (int)e.KeyCode + (e.Control ? " with Ctrl" : "");
+            e.SuppressKeyPress = true;
+        };
+
+        // Like a chat input: Enter sends the text and empties the box.
+        chat.KeyDown += (s, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            status.Text = "Sent " + chat.Text;
+            chat.Clear();
             e.SuppressKeyPress = true;
         };
     }

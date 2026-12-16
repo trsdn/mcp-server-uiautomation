@@ -18,7 +18,7 @@ Example commands:
 - `uiamcp.exe action type " more text" --automation-id "<id>"`
 - `uiamcp.exe action press "Enter" --automation-id "<id>"`
 
-`set-value` reads the value back and fails when a rich editor ignores it; then use `action type` (appends; `--replace` replaces, `--at-caret` inserts at the caret). `type` and `press` post to the control's window in the background; `--foreground` sends real keys and briefly brings the window forward, so use it only with the user's consent. Chromium/Electron content, modifier chords and Tab need `--foreground`.
+`set-value` reads the value back and fails when a rich editor ignores it; then use `action type` (appends; `--replace` replaces, `--at-caret` inserts at the caret). `type` and `press` post to the control's window in the background; `--foreground` sends real keys and briefly brings the window forward, so use it only with the user's consent. Chromium/Electron content, modifier chords and Tab need `--foreground`. The CLI types `\n` literally; a real line break (PowerShell ``"`n"``) is Enter.
 
 Use the CLI for:
 

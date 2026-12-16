@@ -111,6 +111,34 @@ public sealed class KeyboardInputTests
         Assert.Equal(1u, chord[2].Flags & 1u);
     }
 
+    [Fact]
+    public void SplitAtFirstKey_ChecksOnlyTheTextBeforeEnterOrTab()
+    {
+        var (head, tail) = KeyboardInput.SplitAtFirstKey(KeyboardInput.PlanText("hi \U0001F600\nnext\tlast"));
+
+        Assert.Equal("hi \U0001F600", KeyboardInput.TextOf(head));
+        Assert.Equal(0x0D, tail[0].Key);
+        Assert.Equal("nextlast", KeyboardInput.TextOf(tail));
+
+        var (none, all) = KeyboardInput.SplitAtFirstKey(KeyboardInput.PlanText("\tname"));
+        Assert.Empty(none);
+        Assert.Equal(5, all.Count);
+        Assert.Empty(KeyboardInput.SplitAtFirstKey(KeyboardInput.PlanText("plain")).Tail);
+    }
+
+    [Theory]
+    [InlineData("Edit", 50004, false, "EditMessage")]
+    [InlineData("WindowsForms10.EDIT.app.0.141b42a_r6_ad1", 50004, false, "EditMessage")]
+    [InlineData("RICHEDIT50W", 50030, true, "EditMessage")]
+    [InlineData("", 50004, false, "Chord")]
+    [InlineData("Chrome_RenderWidgetHostHWND", 50030, true, "Chord")]
+    [InlineData("", 50033, true, "Chord")]
+    [InlineData("WindowsForms10.Window.8.app.0.141b42a_r6_ad1", 50029, false, "Refuse")]
+    [InlineData("", 50007, false, "Refuse")]
+    public void ForegroundPlacement_UsesEditMessagesForWin32EditsAndRefusesGridsAndLists(
+        string windowClass, int controlType, bool hasTextPattern, string expected) =>
+        Assert.Equal(expected, UiAutomationBootstrap.ChooseForegroundPlacement(windowClass, controlType, () => hasTextPattern).ToString());
+
     [Theory]
     [InlineData("a\r\nb\r\n", "a\nb", true)]
     [InlineData("a\rb", "a\nb", true)]
@@ -253,6 +281,44 @@ public sealed class BackgroundKeyboardTests(KeyboardFixtureWindow window) : ICla
 
         Assert.Equal("Replaced the text with 10 characters in the background.", Assert.IsType<UiAutomationActionResult>(result).Message);
         Assert.Equal("order 7319", ValueOf("Locked notes"));
+    }
+
+    [IsolatedDesktopFact]
+    public void Type_ConfirmsTheTextBeforeEnter_WhenEnterSendsAndClearsTheField()
+    {
+        var result = Act("type", "Chat box", "hello\n");
+
+        Assert.StartsWith("Appended 6 characters in the background. Then posted the keys from the first Enter", result.Message, StringComparison.Ordinal);
+        Assert.True(SpinWait.SpinUntil(() => StatusText() == "Sent hello", TimeSpan.FromSeconds(2)), StatusText());
+        Assert.Equal(string.Empty, ValueOf("Chat box"));
+    }
+
+    [IsolatedDesktopFact]
+    public void ForegroundTyping_WaitsForTheDesktopWideLock_AndSendsNothingWithoutIt()
+    {
+        SetValue("Notes", "untouched");
+        using var held = new Mutex(true, UiAutomationBootstrap.ForegroundLockName, out var created);
+        Assert.True(created);
+        var wait = UiAutomationBootstrap.ForegroundLockWaitMs;
+        UiAutomationBootstrap.ForegroundLockWaitMs = 200;
+        try
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => service.PerformAction(new UiAutomationActionRequest
+            {
+                Action = "type",
+                Locator = Locate("Notes"),
+                StringValue = "x",
+                Foreground = true
+            }));
+
+            Assert.Contains("Another foreground keyboard action", error.Message, StringComparison.Ordinal);
+            Assert.Equal("untouched", ValueOf("Notes"));
+        }
+        finally
+        {
+            UiAutomationBootstrap.ForegroundLockWaitMs = wait;
+            held.ReleaseMutex();
+        }
     }
 
     [IsolatedDesktopFact]

@@ -317,7 +317,9 @@ static void WriteHelp(TextWriter output)
     output.WriteLine("    reads a Grid/Table control as a cell matrix (defaults: 50 rows, 25 columns)");
     output.WriteLine("  action <focus|invoke|set-value|type|press|expand|collapse|toggle|select|add-to-selection|remove-from-selection|maximize|minimize|restore|close|move|resize|rotate|scroll|scroll-percent|scroll-into-view|select-text|move-caret|scroll-text-into-view|set-range-value|set-view|dock|realize|default-action> [values] [locator flags]");
     output.WriteLine("    set-value <text>               sets the Value pattern and reads it back; fails when the control ignores it");
-    output.WriteLine("    type <text> [--replace|--at-caret] [--foreground]   types like a user; \\n is Enter, \\t is Tab");
+    output.WriteLine("    type <text> [--replace|--at-caret] [--foreground]   types like a user; a real line break is Enter and a real");
+    output.WriteLine("      tab is Tab (PowerShell \"`n\", \"`t\"). The CLI types \\n literally, so Windows paths stay intact. Only the");
+    output.WriteLine("      text before the first Enter or Tab is checked; the rest is sent once that text arrived");
     output.WriteLine("    press <keys> [--foreground]    presses keys or chords: \"Enter\", \"Ctrl+A Delete\", \"Shift+Tab\", F1-F24");
     output.WriteLine("    type appends after the existing text; --replace replaces it, --at-caret inserts at the caret or");
     output.WriteLine("      selection (after select-text or move-caret)");

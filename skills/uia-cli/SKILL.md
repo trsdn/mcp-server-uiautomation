@@ -186,7 +186,16 @@ when a rich editor or web app keeps its old content. Then type instead:
 
 - `type <text>` appends after the existing text; `--replace` replaces it,
   `--at-caret` inserts at the caret or selection (after `select-text` or
-  `move-caret`). `\n` is Enter, `\t` is Tab.
+  `move-caret`). A real line break is Enter and a real tab is Tab: in
+  PowerShell write ``"line1`nline2"``. The CLI types a backslash-n literally,
+  so Windows paths such as `C:\new\table` stay intact; MCP JSON `\n` is a line
+  break. Only the text before the first Enter or Tab is checked, and the rest
+  is sent only after it arrived, so a submit never follows text that was lost.
+- With `--foreground`, `--replace` and the default append need a text field
+  under keyboard focus. In grids and lists Ctrl+A and Ctrl+End move between
+  cells or items, so the call fails before sending a key; use `--at-caret`
+  there. Classic Win32 edit controls get their selection by message, because
+  they ignore Ctrl+A.
 - `press <keys>` presses keys or chords: `"Enter"`, `"Ctrl+A Delete"`,
   `"Shift+Tab"`, `F1`-`F24`.
 - Both run in the background by default: keys are posted to the control's own

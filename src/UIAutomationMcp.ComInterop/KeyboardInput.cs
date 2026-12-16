@@ -264,6 +264,25 @@ internal static partial class KeyboardInput
         strokes.Count(stroke => stroke.IsKey || !char.IsLowSurrogate(stroke.Character));
 
     /// <summary>
+    /// Splits the strokes before the first Enter or Tab. Only the head can be checked against the
+    /// control: Enter may submit, clear the field or close the window, and Tab moves focus away.
+    /// </summary>
+    internal static (IReadOnlyList<TextStroke> Head, IReadOnlyList<TextStroke> Tail) SplitAtFirstKey(IReadOnlyList<TextStroke> strokes)
+    {
+        var index = 0;
+        while (index < strokes.Count && !strokes[index].IsKey)
+        {
+            index++;
+        }
+
+        return (strokes.Take(index).ToList(), strokes.Skip(index).ToList());
+    }
+
+    /// <summary>The text that plain character strokes produce.</summary>
+    internal static string TextOf(IReadOnlyList<TextStroke> strokes) =>
+        string.Concat(strokes.Where(stroke => !stroke.IsKey).Select(stroke => stroke.Character));
+
+    /// <summary>
     /// Posted input always reaches the same window, so text after a Tab would still land in this
     /// control instead of the one focus moved to. Refuse that rather than type in the wrong place.
     /// </summary>
