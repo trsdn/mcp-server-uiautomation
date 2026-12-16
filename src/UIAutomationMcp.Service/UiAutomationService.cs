@@ -7,6 +7,10 @@ namespace UIAutomationMcp.Service;
 /// </summary>
 public sealed class UiAutomationService
 {
+    public IDisposable BeginExecutionSession() => UiAutomationBootstrap.BeginExecutionSession();
+
+    public void ClearExecutionTargets() => UiAutomationBootstrap.ClearExecutionTargets();
+
     public UiAutomationProbeResult ProbeDesktop() => UiAutomationBootstrap.ProbeDesktop();
 
     public UiAutomationSnapshot CaptureSnapshot() => UiAutomationBootstrap.CaptureSnapshot();

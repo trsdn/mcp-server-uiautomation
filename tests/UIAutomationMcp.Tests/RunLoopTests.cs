@@ -165,6 +165,18 @@ public sealed class RunLoopTests
     }
 
     [Fact]
+    public async Task RunOwnsAndDisposesItsExecutionSession()
+    {
+        var driver = new ScopedFakeDriver();
+        await RunLoop.RunAsync(driver, FastSettings, (_, questions, _) =>
+            Answer(questions, "done", 0.95), CancellationToken.None);
+
+        Assert.Equal(1, driver.SessionsStarted);
+        Assert.Equal(1, driver.SessionsDisposed);
+        Assert.True(driver.TargetClears > 0);
+    }
+
+    [Fact]
     public void ParseValuesRejectsBadSlots()
     {
         Assert.Throws<ArgumentException>(() => RunLoop.ParseValues("{\"bad slot\":\"x\"}"));
@@ -235,5 +247,41 @@ public sealed class RunLoopTests
                 RuntimeId = [42, id],
                 Patterns = [pattern]
             }, 1);
+    }
+
+    private sealed class ScopedFakeDriver : RunLoop.IExecutionSessionDriver
+    {
+        private readonly FakeDriver inner = new();
+
+        public int SessionsStarted { get; private set; }
+        public int SessionsDisposed { get; private set; }
+        public int TargetClears { get; private set; }
+
+        public IDisposable BeginExecutionSession()
+        {
+            SessionsStarted++;
+            return new Session(this);
+        }
+
+        public void ClearExecutionTargets() => TargetClears++;
+
+        public Task<RunLoop.Observation> ObserveAsync(CancellationToken cancellationToken) => inner.ObserveAsync(cancellationToken);
+
+        public Task<object?> ActAsync(RunLoop.Control control, string verb, string? value, CancellationToken cancellationToken) =>
+            inner.ActAsync(control, verb, value, cancellationToken);
+
+        private sealed class Session(ScopedFakeDriver owner) : IDisposable
+        {
+            private bool disposed;
+
+            public void Dispose()
+            {
+                if (!disposed)
+                {
+                    disposed = true;
+                    owner.SessionsDisposed++;
+                }
+            }
+        }
     }
 }

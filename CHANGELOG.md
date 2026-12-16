@@ -157,6 +157,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a native UIA name is used now.
 
 ### Changed
+- **`run`, `uia_run` and CLI `batch` keep one STA thread and `IUIAutomation` client for
+  their duration** instead of creating both per operation. Within a journey, actionable
+  elements found by an observation are reused once their window, process, runtime ID, name,
+  enabled and on-screen state are checked live; every fresh observation drops the previous
+  set, and a stale reference falls back to the regular locator search. The cache is bounded
+  to 800 elements and released when the scope ends. `bench/README.md` documents the
+  measured prototype and how the shipped path is narrower.
 - **Name resolution has a third tier.** When both the native UI Automation name and the
   MSAA bridge are empty, the labelling element supplies one and `nameSource` reports
   `labeledBy`. This makes previously anonymous Win32 and WinForms inputs addressable by

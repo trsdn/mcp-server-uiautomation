@@ -37,6 +37,13 @@ internal static partial class RunLoop
         Task<object?> ActAsync(Control control, string verb, string? value, CancellationToken cancellationToken);
     }
 
+    internal interface IExecutionSessionDriver : IDriver
+    {
+        IDisposable BeginExecutionSession();
+
+        void ClearExecutionTargets();
+    }
+
     internal sealed record Settings(
         string Goal,
         IReadOnlyDictionary<string, string> Values,
@@ -73,6 +80,7 @@ internal static partial class RunLoop
         Decide? escalate = null)
     {
         var plan = ValidatePlan(settings);
+        using var executionSession = (driver as IExecutionSessionDriver)?.BeginExecutionSession();
         var total = Stopwatch.StartNew();
         var history = new List<object>();
         var done = new List<string>();
@@ -177,7 +185,7 @@ internal static partial class RunLoop
 
                 // The UI may have changed while the model was answering; never act on a stale table.
                 watch.Restart();
-                var fresh = await driver.ObserveAsync(cancellationToken);
+                var fresh = await ObserveAsync(driver, cancellationToken);
                 observeMs += watch.ElapsedMilliseconds;
                 if (fresh.Signature == observation.Signature) break;
                 observation = fresh;
@@ -434,19 +442,19 @@ internal static partial class RunLoop
     {
         var timer = Stopwatch.StartNew();
         await Task.Delay(settings.SettlePollMs, cancellationToken);
-        var current = await driver.ObserveAsync(cancellationToken);
+        var current = await ObserveAsync(driver, cancellationToken);
         if (current.Signature == before)
         {
             if (verb is "set-value" or "toggle") return current;
             await Task.Delay(settings.SettlePollMs * 2, cancellationToken);
-            current = await driver.ObserveAsync(cancellationToken);
+            current = await ObserveAsync(driver, cancellationToken);
             if (current.Signature == before) return current;
         }
 
         while (timer.ElapsedMilliseconds < settings.SettleTimeoutMs)
         {
             await Task.Delay(settings.SettlePollMs, cancellationToken);
-            var next = await driver.ObserveAsync(cancellationToken);
+            var next = await ObserveAsync(driver, cancellationToken);
             if (next.Signature == current.Signature) return next;
             current = next;
         }
@@ -498,6 +506,16 @@ internal static partial class RunLoop
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
     }
 
+    private static Task<Observation> ObserveAsync(IDriver driver, CancellationToken cancellationToken)
+    {
+        if (driver is IExecutionSessionDriver sessionDriver)
+        {
+            sessionDriver.ClearExecutionTargets();
+        }
+
+        return driver.ObserveAsync(cancellationToken);
+    }
+
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhiteSpace();
 
@@ -510,12 +528,16 @@ internal static partial class RunLoop
     /// cached UI Automation search; the owned popup is found with a single Win32 call rather than
     /// a desktop-wide search.
     /// </summary>
-    internal sealed partial class UiaDriver(UiAutomationService service, long handle) : IDriver
+    internal sealed partial class UiaDriver(UiAutomationService service, long handle) : IExecutionSessionDriver
     {
         private const int MaxElementsPerWindow = 400;
         private const uint EnabledPopup = 6;
 
         public Task<Observation> ObserveAsync(CancellationToken cancellationToken) => Task.FromResult(Observe());
+
+        public IDisposable BeginExecutionSession() => service.BeginExecutionSession();
+
+        public void ClearExecutionTargets() => service.ClearExecutionTargets();
 
         private Observation Observe()
         {

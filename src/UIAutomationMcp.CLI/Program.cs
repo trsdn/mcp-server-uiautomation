@@ -40,6 +40,7 @@ static async Task<int> RunInvocationAsync(string[] args, CliContext context)
 
         if (command == "batch")
         {
+            using var executionSession = service.BeginExecutionSession();
             return await BatchRunner.RunAsync(
                 input,
                 (entryCommand, entryInput) => ExecuteAsync(entryCommand, entryInput, context, service),

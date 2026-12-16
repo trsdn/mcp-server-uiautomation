@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Interop.UIAutomationClient;
@@ -9,6 +10,11 @@ namespace UIAutomationMcp.ComInterop;
 /// </summary>
 public static class UiAutomationBootstrap
 {
+    private static readonly AsyncLocal<ExecutionSession?> ActiveExecutionSession = new();
+
+    [ThreadStatic]
+    private static ExecutionSession? CurrentExecutionSession;
+
     private static readonly Dictionary<int, string> PatternNames = new()
     {
         [UIA_PatternIds.UIA_InvokePatternId] = "Invoke",
@@ -70,6 +76,20 @@ public static class UiAutomationBootstrap
             FinalRelease(automation);
         }
     });
+
+    public static IDisposable BeginExecutionSession()
+    {
+        if (ActiveExecutionSession.Value is { } existing)
+        {
+            return new ExecutionSessionScope(existing, ownsSession: false);
+        }
+
+        var session = new ExecutionSession();
+        ActiveExecutionSession.Value = session;
+        return new ExecutionSessionScope(session, ownsSession: true);
+    }
+
+    public static void ClearExecutionTargets() => ActiveExecutionSession.Value?.ClearTargets();
 
     public static UiAutomationSnapshot CaptureSnapshot() => RunInSta(() =>
     {
@@ -260,7 +280,12 @@ public static class UiAutomationBootstrap
                 try
                 {
                     element = matches.GetElement(index);
-                    results.Add(ReadElementSummary(element, cachesDialog));
+                    var summary = ReadElementSummary(element, cachesDialog);
+                    results.Add(summary);
+                    if (request.WindowHandle is long windowHandle)
+                    {
+                        CurrentExecutionSession?.CacheElement(windowHandle, summary, element);
+                    }
                 }
                 finally
                 {
@@ -1109,7 +1134,8 @@ public static class UiAutomationBootstrap
         try
         {
             cacheRequest = BuildCacheRequest(automation, request.Locator.CacheRequest);
-            element = ResolveElement(automation, request.Locator, throwIfNotFound: true, cacheRequest);
+            element = CurrentExecutionSession?.TryGetCachedElement(request.Locator)
+                ?? ResolveElement(automation, request.Locator, throwIfNotFound: true, cacheRequest);
             var action = request.Action.Trim().ToLowerInvariant();
             var message = action switch
             {
@@ -1160,6 +1186,16 @@ public static class UiAutomationBootstrap
 
     private static IUIAutomation CreateAutomation()
     {
+        if (CurrentExecutionSession is { } session)
+        {
+            return session.Automation;
+        }
+
+        return CreateAutomationInstance();
+    }
+
+    private static IUIAutomation CreateAutomationInstance()
+    {
         try
         {
             return new CUIAutomation8Class();
@@ -1172,6 +1208,16 @@ public static class UiAutomationBootstrap
 
     private static T RunInSta<T>(Func<T> operation)
     {
+        if (CurrentExecutionSession is not null)
+        {
+            return operation();
+        }
+
+        if (ActiveExecutionSession.Value is { } session)
+        {
+            return session.Invoke(operation);
+        }
+
         T? result = default;
         Exception? captured = null;
 
@@ -3968,10 +4014,263 @@ public static class UiAutomationBootstrap
 
     private static void FinalRelease(object? comObject)
     {
+        if (CurrentExecutionSession?.Owns(comObject) == true)
+        {
+            return;
+        }
+
         if (comObject is not null && Marshal.IsComObject(comObject))
         {
             Marshal.FinalReleaseComObject(comObject);
         }
+    }
+
+    private sealed class ExecutionSessionScope(ExecutionSession session, bool ownsSession) : IDisposable
+    {
+        private bool disposed;
+
+        public void Dispose()
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            if (!ReferenceEquals(ActiveExecutionSession.Value, session))
+            {
+                throw new InvalidOperationException("The UI Automation execution session must be disposed in its owning context.");
+            }
+
+            disposed = true;
+            if (ownsSession)
+            {
+                ActiveExecutionSession.Value = null;
+                session.Dispose();
+            }
+        }
+    }
+
+    private sealed class ExecutionSession : IDisposable
+    {
+        private const int MaxCachedElements = 800;
+        private readonly BlockingCollection<Action> requests = new();
+        private readonly Thread thread;
+        private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Dictionary<(long WindowHandle, string RuntimeId), CachedElement> elements = [];
+        private readonly HashSet<object> ownedElements = new(ReferenceEqualityComparer.Instance);
+        private bool disposed;
+
+        internal IUIAutomation Automation { get; private set; } = null!;
+
+        internal ExecutionSession()
+        {
+            thread = new Thread(Run)
+            {
+                IsBackground = true,
+                Name = "UI Automation execution session"
+            };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            try
+            {
+                started.Task.GetAwaiter().GetResult();
+            }
+            catch
+            {
+                requests.CompleteAdding();
+                thread.Join();
+                requests.Dispose();
+                throw;
+            }
+        }
+
+        internal T Invoke<T>(Func<T> operation)
+        {
+            if (ReferenceEquals(Thread.CurrentThread, thread))
+            {
+                return operation();
+            }
+
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            requests.Add(() =>
+            {
+                try
+                {
+                    result.SetResult(operation());
+                }
+                catch (Exception ex)
+                {
+                    result.SetException(ex);
+                }
+            });
+            return result.Task.GetAwaiter().GetResult();
+        }
+
+        internal void ClearTargets() => Invoke(() =>
+        {
+            ClearTargetsCore();
+            return true;
+        });
+
+        internal IUIAutomationElement? TryGetCachedElement(UiAutomationLocateRequest locator)
+        {
+            if (locator.WindowHandle is not long handle || locator.RuntimeId is not { Length: > 0 } runtimeId)
+            {
+                return null;
+            }
+
+            var key = (handle, RuntimeIdKey(runtimeId));
+            if (!elements.TryGetValue(key, out var cached))
+            {
+                return null;
+            }
+
+            try
+            {
+                if (!NativeWindowMethods.TryGetProcessId(handle, out var windowProcessId)
+                    || windowProcessId != cached.WindowProcessId
+                    || !Matches(locator, cached))
+                {
+                    Remove(key, cached);
+                    return null;
+                }
+
+                return cached.Element;
+            }
+            catch (Exception ex) when (ex is COMException
+                                       or NotSupportedException
+                                       or InvalidComObjectException
+                                       or InvalidCastException
+                                       or UnauthorizedAccessException)
+            {
+                Remove(key, cached);
+                return null;
+            }
+        }
+
+        internal void CacheElement(long windowHandle, UiAutomationElementSummary summary, IUIAutomationElement element)
+        {
+            if (summary.RuntimeId.Length == 0
+                || summary.ProcessId <= 0
+                || !summary.IsEnabled
+                || summary.IsOffscreen
+                || summary.Patterns.Length == 0
+                || !NativeWindowMethods.TryGetProcessId(windowHandle, out var windowProcessId))
+            {
+                return;
+            }
+
+            var key = (windowHandle, RuntimeIdKey(summary.RuntimeId));
+            if (!elements.ContainsKey(key) && elements.Count >= MaxCachedElements)
+            {
+                return;
+            }
+
+            if (elements.Remove(key, out var previous))
+            {
+                FinalRelease(previous.Element);
+            }
+
+            elements.Add(key, new CachedElement(
+                element, summary.RuntimeId, summary.ProcessId, windowProcessId, summary.Name,
+                summary.ClassName, summary.AutomationId, summary.FrameworkId, summary.ControlType));
+            ownedElements.Add(element);
+        }
+
+        internal bool Owns(object? value) =>
+            ReferenceEquals(value, Automation) || (value is not null && ownedElements.Contains(value));
+
+        private static bool Matches(UiAutomationLocateRequest locator, CachedElement cached)
+        {
+            var element = cached.Element;
+            return cached.RuntimeId.SequenceEqual(element.GetRuntimeId())
+                && cached.ProcessId == element.CurrentProcessId
+                && cached.Name == element.CurrentName
+                && element.CurrentIsEnabled != 0
+                && element.CurrentIsOffscreen == 0
+                && (locator.Name is null || locator.Name == cached.Name)
+                && (locator.ClassName is null || locator.ClassName == cached.ClassName)
+                && (locator.AutomationId is null || locator.AutomationId == cached.AutomationId)
+                && (locator.FrameworkId is null || locator.FrameworkId == cached.FrameworkId)
+                && (locator.ControlType is null || locator.ControlType == cached.ControlType)
+                && (locator.ProcessId is null || locator.ProcessId == cached.ProcessId);
+        }
+
+        private void Run()
+        {
+            CurrentExecutionSession = this;
+            try
+            {
+                try
+                {
+                    Automation = CreateAutomationInstance();
+                    started.SetResult();
+                }
+                catch (Exception ex)
+                {
+                    started.TrySetException(ex);
+                    return;
+                }
+
+                foreach (var request in requests.GetConsumingEnumerable())
+                {
+                    request();
+                }
+            }
+            finally
+            {
+                ClearTargetsCore();
+                var automation = Automation;
+                Automation = null!;
+                CurrentExecutionSession = null;
+                FinalRelease(automation);
+            }
+        }
+
+        private void ClearTargetsCore()
+        {
+            var cached = elements.Values.ToArray();
+            elements.Clear();
+            ownedElements.Clear();
+            foreach (var item in cached)
+            {
+                FinalRelease(item.Element);
+            }
+        }
+
+        private void Remove((long WindowHandle, string RuntimeId) key, CachedElement cached)
+        {
+            elements.Remove(key);
+            ownedElements.Remove(cached.Element);
+            FinalRelease(cached.Element);
+        }
+
+        public void Dispose()
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+            requests.CompleteAdding();
+            thread.Join();
+            requests.Dispose();
+        }
+
+        private static string RuntimeIdKey(int[] runtimeId) => string.Join('.', runtimeId);
+
+        private sealed record CachedElement(
+            IUIAutomationElement Element,
+            int[] RuntimeId,
+            int ProcessId,
+            uint WindowProcessId,
+            string Name,
+            string ClassName,
+            string AutomationId,
+            string FrameworkId,
+            int ControlType);
     }
 
     [ComVisible(true)]
