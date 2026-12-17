@@ -37,18 +37,25 @@ internal static class DecisionCommands
         Func<string, string?>? environment = null,
         CancellationToken cancellationToken = default)
     {
-        var endpoint = DecisionConfiguration.ResolveForCall(state ?? DecisionConfiguration.Load(environment), input);
+        state ??= DecisionConfiguration.Load(environment);
+        var endpoint = DecisionConfiguration.ResolveForCall(state, input);
+        var escalation = RunLoop.ResolveEscalation(state, endpoint, input.HasFlag("--allow-cloud"), input.GetOption("--escalate"));
         var goal = input.RequireOption("--goal");
         var threshold = ParseThreshold(input);
         var maxResults = ParseMaxCandidates(input);
         return await PickAsync(service, endpoint, goal, BuildSearchRequest(input, maxResults), threshold,
-            input.GetOption("--action"), input.GetOption("--value"), environment, cancellationToken);
+            input.GetOption("--action"), input.GetOption("--value"), environment, cancellationToken, escalation);
     }
 
+    /// <summary>
+    /// Picks one element; when the decision model is unsure (it would abstain), <paramref name="escalation"/>
+    /// is asked once with the same candidates and its answer decides.
+    /// </summary>
     internal static async Task<object> PickAsync(
         UiAutomationService service, DecisionEndpoint endpoint, string goal, UiAutomationSearchRequest searchRequest,
         double threshold, string? requestedAction, string? value, Func<string, string?>? environment,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, DecisionEndpoint? escalation = null, HttpClient? httpClient = null,
+        Func<UiAutomationSearchRequest, IReadOnlyList<UiAutomationElementSummary>>? find = null)
     {
         var timer = new PhaseTimer();
         ArgumentException.ThrowIfNullOrWhiteSpace(goal);
@@ -64,9 +71,10 @@ internal static class DecisionCommands
             throw new ArgumentException("`pick --action set-value` also requires --value.");
         }
 
-        var client = new DecisionModelClient(endpoint, environment: environment);
+        var client = new DecisionModelClient(endpoint, httpClient, environment);
         client.PrefetchCredentials(cancellationToken);
-        var candidates = timer.Measure("search", () => service.FindSummaries(searchRequest))
+        find ??= service.FindSummaries;
+        var candidates = timer.Measure("search", () => find(searchRequest))
             .Select((element, index) => new PickCandidate($"e{index + 1}", element))
             .ToArray();
 
@@ -92,22 +100,25 @@ internal static class DecisionCommands
             goal,
             candidates,
             candidate => $"{candidate.Id}: {choices[candidate.Id]}");
-        var answer = await timer.MeasureAsync("decision", () => client.ChooseAsync(
-            context,
-            "Choose the single UI element that best serves the goal. Choose none if no listed candidate is suitable. Do not infer that an action succeeded.",
-            choices,
-            cancellationToken));
+        const string instructions =
+            "Choose the single UI element that best serves the goal. Choose none if no listed candidate is suitable. Do not infer that an action succeeded.";
+        var answer = await timer.MeasureAsync("decision", () => client.ChooseAsync(context, instructions, choices, cancellationToken));
+        var escalated = false;
+        if (escalation is not null && Abstains(answer, threshold))
+        {
+            var escalationClient = new DecisionModelClient(escalation, httpClient, environment);
+            answer = await timer.MeasureAsync("escalation", () => escalationClient.ChooseAsync(context, instructions, choices, cancellationToken));
+            escalated = true;
+        }
 
-        if (answer.Refused
-            || answer.Value is null
-            || answer.Value == "none"
-            || answer.Confidence < threshold)
+        if (Abstains(answer, threshold))
         {
             return new
             {
                 outcome = "abstained",
                 goal,
                 model = answer.Model,
+                escalated,
                 choice = answer.Value,
                 confidence = answer.Confidence,
                 threshold,
@@ -127,6 +138,7 @@ internal static class DecisionCommands
                     outcome = "selected-not-acted",
                     goal,
                     model = answer.Model,
+                    escalated,
                     choice = answer.Value,
                     confidence = answer.Confidence,
                     threshold,
@@ -144,6 +156,7 @@ internal static class DecisionCommands
                     outcome = "selected-not-acted",
                     goal,
                     model = answer.Model,
+                    escalated,
                     choice = answer.Value,
                     confidence = answer.Confidence,
                     threshold,
@@ -167,6 +180,7 @@ internal static class DecisionCommands
             outcome = requestedAction is null ? "selected" : "acted",
             goal,
             model = answer.Model,
+            escalated,
             choice = answer.Value,
             confidence = answer.Confidence,
             threshold,
@@ -177,6 +191,9 @@ internal static class DecisionCommands
         };
     }
 
+    private static bool Abstains(DecisionModelAnswer answer, double threshold) =>
+        answer.Refused || answer.Value is null or "none" || answer.Confidence < threshold;
+
     public static async Task<object> VerifyAsync(
         IDecisionOptions input,
         UiAutomationService service,
@@ -184,25 +201,44 @@ internal static class DecisionCommands
         Func<string, string?>? environment = null,
         CancellationToken cancellationToken = default)
     {
-        var endpoint = DecisionConfiguration.ResolveForCall(state ?? DecisionConfiguration.Load(environment), input);
+        state ??= DecisionConfiguration.Load(environment);
+        var endpoint = DecisionConfiguration.ResolveForCall(state, input);
+        var escalation = ResolveVerifyEscalation(state, endpoint, input.HasFlag("--allow-cloud"), input.GetOption("--escalate"));
         var expectation = input.RequireOption("--expect");
         var threshold = ParseThreshold(input);
         var maxResults = ParseMaxCandidates(input);
         return await VerifyAsync(service, endpoint, expectation, BuildSearchRequest(input, maxResults), threshold,
-            environment, cancellationToken);
+            environment, cancellationToken, escalation);
     }
 
+    /// <summary>
+    /// The escalation for verify: like <see cref="RunLoop.ResolveEscalation"/>, but only when it is set explicitly
+    /// (luna, ms11 or a model id). Under auto verify does not escalate: in the decision benchmark Luna turned
+    /// uncertain checks into wrong ones, and a wrong not-verified makes the agent repeat an action that worked.
+    /// </summary>
+    internal static DecisionEndpoint? ResolveVerifyEscalation(DecisionState state, DecisionEndpoint primary, bool allowCloud, string? escalate) =>
+        DecisionConfiguration.EffectiveEscalate(state.Settings, escalate)
+            .Equals(DecisionConfiguration.DefaultEscalate, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : RunLoop.ResolveEscalation(state, primary, allowCloud, escalate);
+
+    /// <summary>
+    /// Verifies an expectation; an uncertain answer (or none) is re-asked once to <paramref name="escalation"/>,
+    /// whose answer then decides.
+    /// </summary>
     internal static async Task<object> VerifyAsync(
         UiAutomationService service, DecisionEndpoint endpoint, string expectation,
         UiAutomationSearchRequest searchRequest, double threshold, Func<string, string?>? environment,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, DecisionEndpoint? escalation = null, HttpClient? httpClient = null,
+        Func<UiAutomationSearchRequest, IReadOnlyList<UiAutomationElementSummary>>? find = null)
     {
         var timer = new PhaseTimer();
         ArgumentException.ThrowIfNullOrWhiteSpace(expectation);
         ValidateLimits(threshold, searchRequest.MaxResults);
-        var client = new DecisionModelClient(endpoint, environment: environment);
+        var client = new DecisionModelClient(endpoint, httpClient, environment);
         client.PrefetchCredentials(cancellationToken);
-        var observed = timer.Measure("search", () => service.FindSummaries(searchRequest))
+        find ??= service.FindSummaries;
+        var observed = timer.Measure("search", () => find(searchRequest))
             .Select((element, index) => new
             {
                 id = $"e{index + 1}",
@@ -234,10 +270,15 @@ internal static class DecisionCommands
             expectation,
             observedUiAutomationElements = observed
         });
-        var answer = await timer.MeasureAsync("decision", () => client.VerifyAsync(
-            context,
-            $"Based only on the observed UI Automation elements, is this expectation currently true: {expectation}",
-            cancellationToken));
+        var instructions = $"Based only on the observed UI Automation elements, is this expectation currently true: {expectation}";
+        var answer = await timer.MeasureAsync("decision", () => client.VerifyAsync(context, instructions, cancellationToken));
+        var escalated = false;
+        if (escalation is not null && Classify(answer, threshold) == "uncertain")
+        {
+            var escalationClient = new DecisionModelClient(escalation, httpClient, environment);
+            answer = await timer.MeasureAsync("escalation", () => escalationClient.VerifyAsync(context, instructions, cancellationToken));
+            escalated = true;
+        }
 
         if (answer.Refused || answer.Confidence is null)
         {
@@ -246,23 +287,19 @@ internal static class DecisionCommands
                 outcome = "uncertain",
                 expectation,
                 model = answer.Model,
+                escalated,
                 message = "The decision model did not return a valid probability.",
                 timingsMs = timer.Snapshot()
             };
         }
 
         var probability = answer.Confidence.Value;
-        var outcome = probability >= threshold
-            ? "verified"
-            : probability <= 1 - threshold
-                ? "not-verified"
-                : "uncertain";
-
         return new
         {
-            outcome,
+            outcome = Classify(answer, threshold),
             expectation,
             model = answer.Model,
+            escalated,
             probability,
             confidence = Math.Max(probability, 1 - probability),
             threshold,
@@ -270,6 +307,12 @@ internal static class DecisionCommands
             timingsMs = timer.Snapshot()
         };
     }
+
+    private static string Classify(DecisionModelAnswer answer, double threshold) =>
+        answer.Refused || answer.Confidence is not { } probability ? "uncertain"
+        : probability >= threshold ? "verified"
+        : probability <= 1 - threshold ? "not-verified"
+        : "uncertain";
 
     private static void ValidateLimits(double threshold, int count)
     {

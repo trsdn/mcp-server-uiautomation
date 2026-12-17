@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `uiamcp decision set --escalate auto|luna|ms11|none|<model>` persists the escalation; a per-call
+  `--escalate` still wins. `decision status` shows `escalate` (the setting) and `escalation` (the resolved
+  model or null). `run`/`uia_run` fall back to the persisted setting.
+- `choose`, `pick` and `verify` (`uia_choose`, `uia_pick`, `uia_verify`, new `escalate` parameter) ask the
+  escalation model once when the fast answer would abstain or is uncertain, and report `escalated` and `model`.
+  `verify` escalates only when escalation is set explicitly (luna, ms11 or a model id), never under `auto`:
+  in the verify benchmark Luna turned uncertain checks into wrong `not-verified` answers.
+- `uiamcp run --help` (and `uiamcp help run`) prints the run usage; `uiamcp decision set --help` the set options.
+
+### Changed
+- `pick` and `choose` now escalate under the default `auto` (Luna behind the System One endpoint), like `run`.
+
+### Fixed
+- `uiamcp decision set` without an option, or with `--help`/`-h`, prints usage and no longer rewrites the
+  configuration.
+
 ## [1.1.0] - 2026-12-17
 
 ### Added

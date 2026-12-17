@@ -25,6 +25,12 @@ internal sealed record DecisionSettings
     public string Auth { get; init; } = "gh";
 
     public string? Account { get; init; }
+
+    /// <summary>
+    /// The slower model asked once when the fast one is unsure: auto (Luna behind System One), none, a preset
+    /// name or a model id. Null means auto.
+    /// </summary>
+    public string? Escalate { get; init; }
 }
 
 internal sealed record DecisionState(
@@ -48,6 +54,36 @@ internal static partial class DecisionConfiguration
     public const string DecisionsFormat = "decisions";
     public const string SystemOneFormat = "systemone";
     public const string Ms11Endpoint = "https://api.githubcopilot.com/v1/systemone";
+    public const string DefaultEscalate = "auto";
+
+    public const string Usage = """
+        Usage: uiamcp decision [status|enable|disable|set|reset]
+          status    show the switch, endpoint, escalation and config path (default)
+          enable    turn on choose, pick, verify and run
+          disable   turn them off again
+          set       change the endpoint, model or escalation; see `uiamcp decision set --help`
+          reset     delete the configuration (back to off, ms11 and escalate auto)
+        """;
+
+    public const string SetUsage = """
+        Usage: uiamcp decision set [--preset ms11|luna] [--endpoint <url>] [--format decisions|systemone]
+                                   [--model <id>] [--auth gh|none|env:<VAR>] [--account <gh-user>]
+                                   [--escalate auto|luna|ms11|none|<model>]
+          --preset ms11|luna        built-in GitHub Copilot preset; keeps the switch and the escalation
+          --endpoint <url>          decision endpoint (https; plain http only for loopback)
+          --format <format>         decisions ({model,input,questions}) or systemone ({model,state,questions})
+          --model <id>              model id sent to the endpoint
+          --auth gh|none|env:<VAR>  credentials; gh is only accepted for *.githubcopilot.com endpoints
+          --account <gh-user>       GitHub account for --auth gh ("" clears it)
+          --escalate <value>        model asked once when the fast one is unsure: auto (Luna behind System One,
+                                    the default), luna, ms11, none or a model id; "" resets it to auto.
+                                    A per-call --escalate wins over this setting. verify re-asks only when
+                                    escalation is set explicitly (luna, ms11 or a model id), never under auto.
+        At least one option is required; without one nothing is written.
+        """;
+
+    private static readonly string[] SetOptions =
+        ["--preset", "--endpoint", "--format", "--model", "--auth", "--account", "--escalate"];
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -153,9 +189,7 @@ internal static partial class DecisionConfiguration
         var settings = state.Settings;
         if (model is not null)
         {
-            settings = Presets.TryGetValue(model, out var preset)
-                ? preset with { Account = settings.Auth == "gh" ? settings.Account : null }
-                : settings with { Model = model };
+            settings = ApplyModel(settings, model);
         }
 
         if (account is not null)
@@ -178,6 +212,12 @@ internal static partial class DecisionConfiguration
     {
         var positionals = input.GetPositionals();
         var subcommand = positionals.Count == 0 ? "status" : positionals[0].ToLowerInvariant();
+        if (WantsHelp(input))
+        {
+            // The CLI prints help before it gets here; this keeps a help request from changing anything elsewhere.
+            throw new ArgumentException(subcommand == "set" ? SetUsage : Usage);
+        }
+
         var state = Load(environment, workingDirectory);
 
         switch (subcommand)
@@ -191,6 +231,11 @@ internal static partial class DecisionConfiguration
                 Save(state.ConfigPath, state.Settings with { Enabled = false });
                 break;
             case "set":
+                if (!SetOptions.Any(option => input.TryGetOption(option, out _)))
+                {
+                    throw new ArgumentException("Nothing to set; the configuration was not changed." + Environment.NewLine + SetUsage);
+                }
+
                 Save(state.ConfigPath, ApplySetOptions(state.Settings, input));
                 break;
             case "reset":
@@ -212,6 +257,32 @@ internal static partial class DecisionConfiguration
         && (url.Host.Equals("api.githubcopilot.com", StringComparison.OrdinalIgnoreCase)
             || url.Host.EndsWith(".githubcopilot.com", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>True for --help, -h, -? or /? anywhere in a decision command.</summary>
+    internal static bool WantsHelp(IDecisionOptions input) =>
+        input.HasFlag("--help") || input.HasFlag("-h") || input.TryGetOption("--help", out _)
+        || input.GetPositionals().Any(value => value is "-h" or "-?" or "/?" or "/h" or "--help");
+
+    /// <summary>The escalation setting in effect: per call, else the persisted one, else auto.</summary>
+    internal static string EffectiveEscalate(DecisionSettings settings, string? perCall = null) =>
+        NonEmpty(perCall) ?? NonEmpty(settings.Escalate) ?? DefaultEscalate;
+
+    /// <summary>
+    /// The preset or model to escalate to from <paramref name="primary"/>, or null when escalation is off:
+    /// none disables it and auto means Luna behind the System One Copilot endpoint only.
+    /// </summary>
+    internal static string? EscalationTarget(DecisionEndpoint primary, string escalate)
+    {
+        if (escalate.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;
+        if (escalate.Equals(DefaultEscalate, StringComparison.OrdinalIgnoreCase))
+            return primary.Format == SystemOneFormat && primary.IsCopilot ? "luna" : null;
+        return escalate;
+    }
+
+    private static DecisionSettings ApplyModel(DecisionSettings settings, string model) =>
+        Presets.TryGetValue(model, out var preset)
+            ? preset with { Account = settings.Auth == "gh" ? settings.Account : null }
+            : settings with { Model = model };
+
     private static DecisionSettings ApplySetOptions(DecisionSettings settings, IDecisionOptions input)
     {
         if (input.TryGetOption("--preset", out var presetName))
@@ -221,7 +292,12 @@ internal static partial class DecisionConfiguration
                 throw new ArgumentException("--preset must be `ms11` or `luna`.");
             }
 
-            settings = preset with { Enabled = settings.Enabled, Account = settings.Auth == "gh" ? settings.Account : null };
+            settings = preset with
+            {
+                Enabled = settings.Enabled,
+                Account = settings.Auth == "gh" ? settings.Account : null,
+                Escalate = settings.Escalate
+            };
         }
 
         if (input.TryGetOption("--endpoint", out var endpoint))
@@ -254,6 +330,11 @@ internal static partial class DecisionConfiguration
             settings = settings with { Account = NonEmpty(account) };
         }
 
+        if (input.TryGetOption("--escalate", out var escalate))
+        {
+            settings = settings with { Escalate = NonEmpty(escalate) };
+        }
+
         Validate(settings);
         return settings;
     }
@@ -271,6 +352,7 @@ internal static partial class DecisionConfiguration
             error = ex.Message;
         }
 
+        var escalate = EffectiveEscalate(state.Settings);
         return new
         {
             enabled = state.Enabled,
@@ -282,10 +364,30 @@ internal static partial class DecisionConfiguration
             model = state.Settings.Model,
             auth = state.Settings.Auth,
             account = state.Settings.Account,
+            escalate,
+            escalation = EscalationModel(state.Settings, endpoint, escalate),
             requiresAllowCloud = endpoint is null || !endpoint.IsLoopback,
             valid = error is null,
             error
         };
+    }
+
+    /// <summary>The model an unsure step escalates to with these settings, or null when there is none.</summary>
+    private static string? EscalationModel(DecisionSettings settings, DecisionEndpoint? primary, string escalate)
+    {
+        if (primary is null || EscalationTarget(primary, escalate) is not { } target)
+        {
+            return null;
+        }
+
+        try
+        {
+            return Validate(ApplyModel(settings, target)).Model;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     private static DecisionSettings Read(string path)

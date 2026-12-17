@@ -127,9 +127,14 @@ uiamcp action default-action --name "Select"
 
 For ambiguous targets or lightweight post-action checks, the CLI also has
 decision-assisted commands. They are off until the user turns them on with
-`uiamcp decision enable`; `uiamcp decision status` shows the switch and the
-configured endpoint. Do not enable, disable, or change the endpoint
-(`uiamcp decision set|reset`) unless the user asks for it.
+`uiamcp decision enable`; `uiamcp decision status` shows the switch, the
+configured endpoint and the escalation (`escalate` setting, resolved
+`escalation` model). Do not enable, disable, or change the endpoint or
+escalation (`uiamcp decision set|reset`) unless the user asks for it.
+`pick`, `verify`, `choose` and `run` take `--escalate auto|luna|ms11|none|<model>`
+per call; the result reports `escalated` and the `model` that answered. `verify`
+escalates only when escalation is explicit, never under `auto`.
+`uiamcp run --help` lists every `run` option.
 
 ```powershell
 uiamcp decision status

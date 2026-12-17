@@ -14,7 +14,7 @@ static async Task<int> RunInvocationAsync(string[] args, CliContext context)
         var filteredArgs = CliInput.StripQuietFlags(args);
         if (filteredArgs.Length == 0 || CliInput.ContainsHelpFlag(filteredArgs))
         {
-            WriteHelp(context.Out);
+            WriteCommandHelp(filteredArgs, context.Out);
             return 0;
         }
 
@@ -34,7 +34,7 @@ static async Task<int> RunInvocationAsync(string[] args, CliContext context)
 
         if (command is "help" or "--help" or "-h")
         {
-            WriteHelp(context.Out);
+            WriteCommandHelp(filteredArgs, context.Out);
             return 0;
         }
 
@@ -62,10 +62,7 @@ static async Task<int> RunInvocationAsync(string[] args, CliContext context)
 static async Task<object?> ExecuteAsync(string command, CliInput input, CliContext context, UiAutomationService service) => command switch
 {
     "choose" => await DecisionRouter.ChooseAsync(
-        DecisionConfiguration.ResolveForCall(DecisionConfiguration.Load(context.Environment, context.WorkingDirectory), input),
-        input.RequireOption("--goal"), input.GetOption("--choices"), input.GetOption("--app"),
-        input.GetOption("--category"), DecisionCommands.ParseThreshold(input), context.Environment,
-        session: input.GetOption("--session")),
+        input, DecisionConfiguration.Load(context.Environment, context.WorkingDirectory), context.Environment),
     "pick" => await DecisionCommands.PickAsync(
         input,
         service,
@@ -286,6 +283,18 @@ static double? TryParseDouble(string? value)
 static int? TryParseInt(string? value)
     => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
 
+static void WriteCommandHelp(IReadOnlyList<string> args, TextWriter output)
+{
+    if (CommandHelp.For(args) is { } usage)
+    {
+        output.WriteLine(usage);
+    }
+    else
+    {
+        WriteHelp(output);
+    }
+}
+
 static void WriteHelp(TextWriter output)
 {
     output.WriteLine("UIAutomationMcp CLI");
@@ -349,16 +358,20 @@ static void WriteHelp(TextWriter output)
     output.WriteLine("    --steps [\"type the order number\",\"click Find\"] gives the order (one control action each, recommended);");
     output.WriteLine("    without --steps the model infers the order and abstains when several actions fit equally.");
     output.WriteLine("    stops on done, abstention, a stale/duplicate target, a repeated action or the step limit (default 8).");
-    output.WriteLine("    --escalate auto|none|<model>: when the fast model is unsure, re-ask that step once with a slower model");
-    output.WriteLine("      (auto = Luna behind the default System One endpoint); results show escalations and the deciding model");
     output.WriteLine("    --values {\"query\":\"text\"} names text the run may type; only slot names reach the model, never the text");
     output.WriteLine("    a field that ignores set-value is typed into instead (type --replace); --foreground lets that typing");
     output.WriteLine("      bring the window forward briefly when background keys are refused or do not arrive");
-    output.WriteLine("    pick, verify and run are off until `decision enable`; they support --model <ms11|luna|model-id> [--account <gh-user>] [--threshold <0.5..1>] [--max-results <1..50>]");
+    output.WriteLine("    see `uiamcp run --help` for all run options");
+    output.WriteLine("    choose, pick, verify and run are off until `decision enable`; they support --model <ms11|luna|model-id> [--account <gh-user>] [--threshold <0.5..1>] [--max-results <1..50>]");
+    output.WriteLine("    --escalate auto|luna|ms11|none|<model>: when the fast model is unsure, re-ask once with a slower model");
+    output.WriteLine("      (auto = Luna behind the default System One endpoint; default: `decision set --escalate`, else auto);");
+    output.WriteLine("      results show escalated and the deciding model. verify escalates only for an explicit luna|ms11|<model>,");
+    output.WriteLine("      never under auto, so an uncertain check is not turned into a wrong not-verified");
     output.WriteLine("    --allow-cloud                   required unless the endpoint is loopback; sends the goal/expectation and limited UI element metadata");
     output.WriteLine("  decision [status|enable|disable|reset]");
-    output.WriteLine("  decision set [--preset ms11|luna] [--endpoint <url>] [--format decisions|systemone] [--model <id>] [--auth gh|none|env:<VAR>] [--account <gh-user>]");
-    output.WriteLine("    persists the decision switch and endpoint (default %APPDATA%\\uiamcp\\decision.json; override with UIAMCP_DECISION_CONFIG)");
+    output.WriteLine("  decision set [--preset ms11|luna] [--endpoint <url>] [--format decisions|systemone] [--model <id>] [--auth gh|none|env:<VAR>] [--account <gh-user>] [--escalate auto|luna|ms11|none|<model>]");
+    output.WriteLine("    persists the decision switch, endpoint and escalation (default %APPDATA%\\uiamcp\\decision.json; override with UIAMCP_DECISION_CONFIG);");
+    output.WriteLine("    needs at least one option (`decision set --help` lists them); status shows escalate and the resolved escalation model");
     output.WriteLine("    UIAMCP_DECISIONS=on|off overrides the switch; --auth gh is only accepted for *.githubcopilot.com endpoints");
     output.WriteLine("  wait-event --event-kind <focus|automation|property|structure|text-edit|notification|changes|active-text-position> [--timeout-ms <ms>] [--event-id <id>] [--property-id <id>] [--change-id <id>] [locator flags]");
     output.WriteLine("    notification                   observes provider announcements (\"File saved\", \"3 results found\") in displayString");

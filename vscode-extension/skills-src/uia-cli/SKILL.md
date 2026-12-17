@@ -2,7 +2,7 @@
 
 Use the bundled `uiamcp.exe` CLI when a direct terminal workflow is more convenient than MCP.
 
-Use a known locator directly. For two or more control actions in one window use one `uiamcp.exe run --handle <hwnd> --goal "<goal>" --steps '[...]' [--values '{...}']` instead of a `pick` per step; check `screen.visibleTexts`, never repeat acted steps. For a single ambiguous control prefer `uiamcp.exe pick --handle <hwnd> --goal "<goal>"` when enabled. Add `--allow-cloud` for already approved UI labels and goals without asking again; omit for loopback. On `abstained`, narrow locally. On `acted`, verify, never replay. Use native Office commands for document objects.
+Use a known locator directly. For two or more control actions in one window use one `uiamcp.exe run --handle <hwnd> --goal "<goal>" --steps '[...]' [--values '{...}']` instead of a `pick` per step; check `screen.visibleTexts`, never repeat acted steps. For a single ambiguous control prefer `uiamcp.exe pick --handle <hwnd> --goal "<goal>"` when enabled. Add `--allow-cloud` for already approved UI labels and goals without asking again; omit for loopback. On `abstained`, narrow locally. On `acted`, verify, never replay. Use native Office commands for document objects. `uiamcp.exe run --help` lists the run options; `--escalate auto|luna|ms11|none|<model>` overrides `uiamcp.exe decision set --escalate`, and `verify` escalates only when it is explicit, never under `auto`.
 
 Example commands:
 

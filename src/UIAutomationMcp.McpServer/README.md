@@ -90,9 +90,13 @@ npx -y uia-mcp
 | `uia_wait_event` | Wait for focus, property, structure, automation, or text-edit events |
 
 Decision tools are disabled by default. Configure with `uiamcp decision status`,
-`uiamcp decision enable` or `uiamcp decision disable`. Non-loopback models
+`uiamcp decision enable`, `uiamcp decision disable` or `uiamcp decision set`
+(for example `--escalate none`). Non-loopback models
 require `allowCloud: true` per request. Only grant it when authorized to
-share the goal, UI labels and any document excerpts. Example `uia_choose` input:
+share the goal, UI labels and any document excerpts. `uia_choose`, `uia_pick`,
+`uia_verify` and `uia_run` take an optional `escalate` (`auto`, `luna`, `ms11`,
+`none` or a model id) that overrides the persisted setting; `uia_verify` only
+escalates when it is explicit, never under `auto`. Example `uia_choose` input:
 
 ```json
 {"app":"ppt","category":"slide","goal":"Duplicate the budget slide","choices":{"slide":{"s1":"Agenda","s2":"Budget"}}}

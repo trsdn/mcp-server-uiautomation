@@ -11,30 +11,33 @@ namespace UIAutomationMcp.McpServer.Tools;
 public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutomationToolsBase
 {
     [McpServerTool(Name = "uia_choose")]
-    [Description("Choose an Office action and target in ONE decision request. Supply app/category (word/paragraph, ppt/slide, excel/sheet, visio/page) plus an existing CLI session, or choices like {\"slide\":{\"id1\":\"Budget\",\"id2\":\"Plan\"}}. Never executes the selection. Only allow cloud with permission to send goal, names and text excerpts.")]
+    [Description("Choose an Office action and target in ONE decision request. Supply app/category (word/paragraph, ppt/slide, excel/sheet, visio/page) plus an existing CLI session, or choices like {\"slide\":{\"id1\":\"Budget\",\"id2\":\"Plan\"}}. Never executes the selection. An unsure answer is re-asked once to the escalation model (escalate: auto|luna|ms11|none|<model>; default from `uiamcp decision set --escalate`, else auto). Only allow cloud with permission to send goal, names and text excerpts.")]
     public async Task<string> Choose(string goal, string? app = null, string? category = null,
         JsonElement? choices = null, string? session = null, double threshold = 0.75, bool allowCloud = false,
-        CancellationToken cancellationToken = default)
+        string? escalate = null, CancellationToken cancellationToken = default)
     {
         return await DecideAsync(allowCloud, endpoint => DecisionRouter.ChooseAsync(endpoint, goal,
-            choices?.GetRawText(), app, category, threshold, cancellationToken: cancellationToken, session: session));
+            choices?.GetRawText(), app, category, threshold, cancellationToken: cancellationToken, session: session,
+            escalation: RunLoop.ResolveEscalation(DecisionConfiguration.Load(), endpoint, allowCloud, escalate)));
     }
 
     [McpServerTool(Name = "uia_pick")]
-    [Description("Find and choose one control in a window using a decision model. Omit action to inspect only. An explicit action is performed only after unique re-resolution. Cloud use requires permission to send visible labels and goal.")]
+    [Description("Find and choose one control in a window using a decision model. Omit action to inspect only. An explicit action is performed only after unique re-resolution. An unsure answer is re-asked once to the escalation model (escalate: auto|luna|ms11|none|<model>; default from `uiamcp decision set --escalate`, else auto). Cloud use requires permission to send visible labels and goal.")]
     public Task<string> Pick(string goal, long handle, int? controlType = null, string? action = null,
         string? value = null, int maxResults = 25, double threshold = 0.75, bool allowCloud = false,
-        CancellationToken cancellationToken = default) =>
+        string? escalate = null, CancellationToken cancellationToken = default) =>
         DecideAsync(allowCloud, endpoint => DecisionCommands.PickAsync(service, endpoint, goal,
-            WindowSearch(handle, controlType, maxResults), threshold, action, value, null, cancellationToken));
+            WindowSearch(handle, controlType, maxResults), threshold, action, value, null, cancellationToken,
+            RunLoop.ResolveEscalation(DecisionConfiguration.Load(), endpoint, allowCloud, escalate)));
 
     [McpServerTool(Name = "uia_verify")]
-    [Description("Check an expectation against a fresh bounded window snapshot. Does not perform an action. Cloud use requires permission to send visible labels and expectation.")]
+    [Description("Check an expectation against a fresh bounded window snapshot. Does not perform an action. An uncertain answer is re-asked once only when escalation is set explicitly (escalate: luna|ms11|<model>, or `uiamcp decision set --escalate`); never under auto. Cloud use requires permission to send visible labels and expectation.")]
     public Task<string> Verify(string expectation, long handle, int? controlType = null,
         int maxResults = 25, double threshold = 0.75, bool allowCloud = false,
-        CancellationToken cancellationToken = default) =>
+        string? escalate = null, CancellationToken cancellationToken = default) =>
         DecideAsync(allowCloud, endpoint => DecisionCommands.VerifyAsync(service, endpoint, expectation,
-            WindowSearch(handle, controlType, maxResults), threshold, null, cancellationToken));
+            WindowSearch(handle, controlType, maxResults), threshold, null, cancellationToken,
+            DecisionCommands.ResolveVerifyEscalation(DecisionConfiguration.Load(), endpoint, allowCloud, escalate)));
 
     [McpServerTool(Name = "uia_run")]
     [Description("Complete a multi-step UI journey in one call: the server repeatedly observes the window's controls, asks the decision model for the next action, acts and waits for the UI to settle. Stable targets are reused only within this run and only after checking their live runtime ID and state; every new observation invalidates the prior target set. Prefer passing steps (ordered sub-steps you planned, one control action each); without steps the model infers the order from the goal and may abstain when several actions fit. Use instead of many uia_pick calls. values maps slot names to text the run may type; only slot names reach the model.     Stops on abstention, stale or duplicate targets, repeated actions or maxSteps. A field that ignores set-value is typed into instead; foreground: true lets that typing bring the window forward briefly (only with the user's consent to touch the desktop). Cloud use requires permission to send the goal, steps, control labels and visible texts.")]

@@ -338,6 +338,186 @@ public sealed class DecisionModelTests
         Assert.Equal("token-2", await cache.GetAsync(null, CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData("set")]
+    [InlineData("set --help")]
+    [InlineData("set -h")]
+    [InlineData("set --model")]
+    public void DecisionSetWithoutOptionsOrWithHelpShowsUsageAndWritesNothing(string command)
+    {
+        using var config = new TemporaryConfig();
+
+        var error = Assert.Throws<ArgumentException>(
+            () => DecisionConfiguration.RunCommand(new CliInput(command.Split(' ')), config.Environment()));
+
+        Assert.Contains("uiamcp decision set", error.Message, StringComparison.Ordinal);
+        Assert.Contains("--escalate", error.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(DecisionConfiguration.GetConfigPath(config.Environment())));
+    }
+
+    [Fact]
+    public void DecisionHelpDoesNotChangeAnExistingConfiguration()
+    {
+        using var config = new TemporaryConfig();
+        DecisionConfiguration.RunCommand(new CliInput(["enable"]), config.Environment());
+        var path = DecisionConfiguration.GetConfigPath(config.Environment());
+        var before = File.ReadAllText(path);
+
+        Assert.Throws<ArgumentException>(() => DecisionConfiguration.RunCommand(new CliInput(["enable", "-h"]), config.Environment()));
+        Assert.Throws<ArgumentException>(() => DecisionConfiguration.RunCommand(new CliInput(["set", "--escalate", "none", "-h"]), config.Environment()));
+
+        Assert.Equal(before, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void DecisionSetPersistsEscalationAndStatusShowsTheResolvedModel()
+    {
+        using var config = new TemporaryConfig();
+        JsonElement Run(params string[] args) =>
+            JsonSerializer.SerializeToElement(DecisionConfiguration.RunCommand(new CliInput(args), config.Environment()));
+
+        var defaults = Run("status");
+        Assert.Equal("auto", defaults.GetProperty("escalate").GetString());
+        Assert.Equal("gpt-6-luna-decisions", defaults.GetProperty("escalation").GetString());
+
+        var none = Run("set", "--escalate", "none");
+        Assert.Equal("none", none.GetProperty("escalate").GetString());
+        Assert.Equal(JsonValueKind.Null, none.GetProperty("escalation").ValueKind);
+        Assert.Equal("none", DecisionConfiguration.Load(config.Environment()).Settings.Escalate);
+
+        var custom = Run("set", "--escalate", "slow-decider");
+        Assert.Equal("slow-decider", custom.GetProperty("escalation").GetString());
+
+        var preset = Run("set", "--preset", "luna");
+        Assert.Equal("slow-decider", preset.GetProperty("escalate").GetString());
+        Assert.Equal("gpt-6-luna-decisions", preset.GetProperty("model").GetString());
+
+        var reset = Run("set", "--escalate", "");
+        Assert.Equal("auto", reset.GetProperty("escalate").GetString());
+        Assert.Equal(JsonValueKind.Null, reset.GetProperty("escalation").ValueKind);
+        Assert.Null(DecisionConfiguration.Load(config.Environment()).Settings.Escalate);
+    }
+
+    [Theory]
+    [InlineData(null, null, "gpt-6-luna-decisions")]
+    [InlineData("none", null, null)]
+    [InlineData("slow-decider", null, "slow-decider")]
+    [InlineData("none", "luna", "gpt-6-luna-decisions")]
+    [InlineData("luna", "none", null)]
+    public void EscalationUsesThePerCallValueThenThePersistedOneThenAuto(string? persisted, string? perCall, string? expected)
+    {
+        var state = EnabledState(new DecisionSettings { Escalate = persisted });
+        var primary = DecisionConfiguration.Validate(state.Settings);
+
+        var escalation = RunLoop.ResolveEscalation(state, primary, allowCloud: true, perCall);
+
+        Assert.Equal(expected, escalation?.Model);
+    }
+
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData(null, "auto", null)]
+    [InlineData("luna", "auto", null)]
+    [InlineData(null, "luna", "gpt-6-luna-decisions")]
+    [InlineData("luna", null, "gpt-6-luna-decisions")]
+    [InlineData("luna", "none", null)]
+    public void VerifyEscalatesOnlyWhenEscalationIsSetExplicitly(string? persisted, string? perCall, string? expected)
+    {
+        var state = EnabledState(new DecisionSettings { Escalate = persisted });
+        var primary = DecisionConfiguration.Validate(state.Settings);
+
+        var escalation = DecisionCommands.ResolveVerifyEscalation(state, primary, allowCloud: true, perCall);
+
+        Assert.Equal(expected, escalation?.Model);
+    }
+
+    [Theory]
+    [InlineData(0.55, true)]
+    [InlineData(0.95, false)]
+    public async Task PickAsksTheEscalationModelOnceWhenThePrimaryIsUnsure(double primaryConfidence, bool escalates)
+    {
+        var handler = new PortHandler(new Dictionary<int, string>
+        {
+            [5101] = $$"""{"answers":[{"name":"decision","choice":"e1","confidence":{{primaryConfidence.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}]}""",
+            [5102] = """{"answers":[{"name":"decision","choice":"e1","confidence":0.97}]}"""
+        });
+        using var http = new HttpClient(handler);
+
+        var result = JsonSerializer.SerializeToElement(await DecisionCommands.PickAsync(
+            new UiAutomationService(), LocalEndpoint(5101, "fast"), "Save the file", new UiAutomationSearchRequest { MaxResults = 5 },
+            0.75, null, null, null, CancellationToken.None, LocalEndpoint(5102, "slow"), http, SaveButton));
+
+        Assert.Equal("selected", result.GetProperty("outcome").GetString());
+        Assert.Equal(escalates, result.GetProperty("escalated").GetBoolean());
+        Assert.Equal(escalates ? "slow" : "fast", result.GetProperty("model").GetString());
+        Assert.Equal(1, handler.CallsTo(5101));
+        Assert.Equal(escalates ? 1 : 0, handler.CallsTo(5102));
+    }
+
+    [Fact]
+    public async Task ChooseAsksTheEscalationModelOnceWhenAGroupWouldAbstain()
+    {
+        var handler = new PortHandler(new Dictionary<int, string>
+        {
+            [5101] = """{"answers":{"q1":{"choice":"c0","confidence":0.98},"q0":{"choice":"c1","confidence":0.4}}}""",
+            [5102] = """{"answers":{"q1":{"choice":"c0","confidence":0.98},"q0":{"choice":"c1","confidence":0.9}}}"""
+        });
+        using var http = new HttpClient(handler);
+
+        var result = JsonSerializer.SerializeToElement(await DecisionRouter.ChooseAsync(
+            LocalEndpoint(5101, "fast", "systemone"), "Duplicate the budget slide",
+            """{"slide":{"local-47":"Intro","local-81":"Budget"},"action":{"duplicate":"Duplicate","hide":"Hide"}}""",
+            null, null, 0.75, httpClient: http, escalation: LocalEndpoint(5102, "slow", "systemone")));
+
+        Assert.Equal("selected", result.GetProperty("outcome").GetString());
+        Assert.True(result.GetProperty("escalated").GetBoolean());
+        Assert.Equal("slow", result.GetProperty("model").GetString());
+        Assert.Equal("local-81", result.GetProperty("selections").GetProperty("slide").GetString());
+        Assert.Equal(1, handler.CallsTo(5101));
+        Assert.Equal(1, handler.CallsTo(5102));
+    }
+
+    [Theory]
+    [InlineData(0.6, true, "verified", 1)]
+    [InlineData(0.6, false, "uncertain", 0)]
+    [InlineData(0.1, true, "not-verified", 0)]
+    public async Task VerifyReasksOnlyAnUncertainAnswerAndOnlyWithAnEscalationModel(
+        double primaryProbability, bool withEscalation, string expected, int escalationCalls)
+    {
+        var handler = new PortHandler(new Dictionary<int, string>
+        {
+            [5101] = $$"""{"answers":[{"name":"verified","probability":{{primaryProbability.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}]}""",
+            [5102] = """{"answers":[{"name":"verified","probability":0.95}]}"""
+        });
+        using var http = new HttpClient(handler);
+
+        var result = JsonSerializer.SerializeToElement(await DecisionCommands.VerifyAsync(
+            new UiAutomationService(), LocalEndpoint(5101, "fast"), "The file is saved", new UiAutomationSearchRequest { MaxResults = 5 },
+            0.75, null, CancellationToken.None, withEscalation ? LocalEndpoint(5102, "slow") : null, http, SaveButton));
+
+        Assert.Equal(expected, result.GetProperty("outcome").GetString());
+        Assert.Equal(escalationCalls == 1, result.GetProperty("escalated").GetBoolean());
+        Assert.Equal(1, handler.CallsTo(5101));
+        Assert.Equal(escalationCalls, handler.CallsTo(5102));
+    }
+
+    [Theory]
+    [InlineData("run --help", CommandHelp.RunUsage)]
+    [InlineData("help run", CommandHelp.RunUsage)]
+    [InlineData("decision set -h", DecisionConfiguration.SetUsage)]
+    [InlineData("decision --help", DecisionConfiguration.Usage)]
+    [InlineData("find --help", null)]
+    public void CliCommandHelpIsSpecificToRunAndDecision(string command, string? expected)
+    {
+        Assert.Equal(expected, CommandHelp.For(command.Split(' ')));
+    }
+
+    private static readonly Func<UiAutomationSearchRequest, IReadOnlyList<UiAutomationElementSummary>> SaveButton =
+        _ => [new UiAutomationElementSummary { Name = "Save", LocalizedControlType = "button", IsEnabled = true }];
+
+    private static DecisionEndpoint LocalEndpoint(int port, string model, string format = "decisions") =>
+        new(new Uri($"http://127.0.0.1:{port}/v1/decisions"), format, model, "none", null);
+
     private static DecisionState EnabledState(DecisionSettings settings) =>
         new(settings, "unused", true, true, "config");
 
@@ -361,6 +541,24 @@ public sealed class DecisionModelTests
             {
                 Directory.Delete(directory, recursive: true);
             }
+        }
+    }
+
+    /// <summary>Answers by port, so a test tells the primary endpoint and the escalation endpoint apart.</summary>
+    private sealed class PortHandler(IReadOnlyDictionary<int, string> responses) : HttpMessageHandler
+    {
+        private readonly Dictionary<int, int> calls = [];
+
+        public int CallsTo(int port) => calls.GetValueOrDefault(port);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var port = request.RequestUri!.Port;
+            calls[port] = CallsTo(port) + 1;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(responses[port], System.Text.Encoding.UTF8, "application/json")
+            });
         }
     }
 
