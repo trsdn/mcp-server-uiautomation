@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+
 ### Added
 - `action type` and `action press` (`uia_action` `type`/`press`) enter text and keys like a user. By default
   they post to the control's own window without touching the foreground and check that the control changed.
