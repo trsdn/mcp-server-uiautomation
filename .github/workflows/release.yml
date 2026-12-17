@@ -725,13 +725,17 @@ jobs:
           tar xf mcp-publisher.tar.gz mcp-publisher.exe
         shell: pwsh
 
+      # `--skip-existing` keeps a resumed release idempotent. This step used to carry
+      # `continue-on-error: true` and `--verbose`; when a later mcp-publisher dropped that flag,
+      # every release silently skipped the registry (1.1.0 at first).
       - name: Publish to MCP registry
         run: |
           ./mcp-publisher.exe login github-oidc
+          if ($LASTEXITCODE -ne 0) { throw "mcp-publisher login failed with exit code $LASTEXITCODE" }
           Set-Location src/UIAutomationMcp.McpServer/.mcp
-          ../../../mcp-publisher.exe publish --verbose
+          ../../../mcp-publisher.exe publish --skip-existing
+          if ($LASTEXITCODE -ne 0) { throw "mcp-publisher publish failed with exit code $LASTEXITCODE" }
         shell: pwsh
-        continue-on-error: true
 
   # ---------------------------------------------------------------------------
   # Job 10: Create the GitHub release
