@@ -104,3 +104,7 @@ are filled in.
 Without `VSCE_TOKEN` the Marketplace step is skipped with a warning and the VSIX has to be
 uploaded by hand — see `vscode-extension/MARKETPLACE-PUBLISHING.md`.
 
+npm tokens with publish rights expire (at most 90 days); an expired `NPM_TOKEN` makes
+`npm publish` fail with `E404` on the `PUT`. To finish the other registries meanwhile, resume
+with `skip_npm: true`; after renewing the token, resume the same version once more without it.
+
