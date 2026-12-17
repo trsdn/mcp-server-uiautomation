@@ -730,12 +730,24 @@ jobs:
       # every release silently skipped the registry (1.1.0 at first).
       - name: Publish to MCP registry
         run: |
+          $version = $env:VERSION
+          # The registry validates every package in server.json, uia-mcp on npm included, and
+          # rejects the version while uia-mcp@$version is missing there.
+          if ($env:SKIP_NPM -eq 'true') {
+            $published = npm view "uia-mcp@$version" version 2>$null
+            if (-not ($LASTEXITCODE -eq 0 -and $published)) {
+              Write-Output "::warning::skip_npm is set and uia-mcp@$version is not on npm, which the MCP registry validates - not publishing to the MCP registry. Resume $version without skip_npm once npm works."
+              exit 0
+            }
+          }
           ./mcp-publisher.exe login github-oidc
           if ($LASTEXITCODE -ne 0) { throw "mcp-publisher login failed with exit code $LASTEXITCODE" }
           Set-Location src/UIAutomationMcp.McpServer/.mcp
           ../../../mcp-publisher.exe publish --skip-existing
           if ($LASTEXITCODE -ne 0) { throw "mcp-publisher publish failed with exit code $LASTEXITCODE" }
         shell: pwsh
+        env:
+          SKIP_NPM: ${{ inputs.skip_npm }}
 
   # ---------------------------------------------------------------------------
   # Job 10: Create the GitHub release
