@@ -82,13 +82,15 @@ Decisions are **off by default**. Turn them on, off, or point them at
 another decision endpoint with `uiamcp decision`:
 
 ```powershell
-uiamcp decision status                 # current switch, endpoint, and config path
-uiamcp decision enable                 # enable choose, pick and verify
+uiamcp decision status                 # current switch, endpoint, escalation and config path
+uiamcp decision enable                 # enable choose, pick, verify and run
 uiamcp decision disable                # turn them off again
 uiamcp decision set --preset luna      # built-in GitHub Copilot presets: ms11 (default) or luna
+uiamcp decision set --escalate none    # persisted escalation: auto (default), luna, ms11, none or a model id
 uiamcp decision set --endpoint http://localhost:8080/v1/decisions --format decisions --model my-decider --auth none
 uiamcp decision set --endpoint https://decide.contoso.com/v1/decisions --format decisions --model my-decider --auth env:DECIDER_TOKEN
-uiamcp decision reset                  # delete the configuration (back to off + ms11)
+uiamcp decision set --help             # all set options; `set` without an option changes nothing
+uiamcp decision reset                  # delete the configuration (back to off + ms11 + escalate auto)
 ```
 
 ```powershell
@@ -114,6 +116,16 @@ overrides the persisted switch for one process or session.
   loopback (`localhost`, `127.0.0.1`, `::1`).
 - Per call, `--model ms11|luna` switches to a built-in Copilot preset, and any
   other `--model` value replaces the model id sent to the configured endpoint.
+- Escalation: when the fast model is unsure, `choose`, `pick`, `verify` and `run`
+  ask a slower model once and report `escalated` and the `model` that answered.
+  `--escalate auto|luna|ms11|none|<model>` per call wins over the persisted
+  `decision set --escalate`, which defaults to `auto` (Luna behind the System One
+  endpoint, otherwise none). `decision status` shows `escalate` (the setting) and
+  `escalation` (the resolved model, or null). `verify` re-asks only when
+  escalation is set explicitly (`luna`, `ms11` or a model id), never under
+  `auto`: in benchmarks Luna turned uncertain checks into wrong `not-verified`
+  answers, which make an agent repeat an action that already worked.
+- `uiamcp run --help` and `uiamcp decision set --help` print command usage.
 
 `choose` / `uia_choose` lets an agent select an action and target together.
 Use a known ID directly when possible. For an ambiguous request, supply the

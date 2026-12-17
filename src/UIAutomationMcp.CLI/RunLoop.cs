@@ -290,17 +290,13 @@ internal static partial class RunLoop
 
     /// <summary>
     /// The slower model used when the fast one is unsure: "none" disables it, "auto" uses Luna behind the
-    /// default System One endpoint, any other value is a model or preset name.
+    /// default System One endpoint, any other value is a model or preset name. A per-call value wins over the
+    /// persisted `decision set --escalate`; without either it is "auto".
     /// </summary>
     internal static DecisionEndpoint? ResolveEscalation(DecisionState state, DecisionEndpoint primary, bool allowCloud, string? escalate)
     {
-        escalate = string.IsNullOrWhiteSpace(escalate) ? "auto" : escalate.Trim();
-        if (escalate.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;
-        if (escalate.Equals("auto", StringComparison.OrdinalIgnoreCase))
-            return primary.Format == DecisionConfiguration.SystemOneFormat && primary.IsCopilot
-                ? DecisionConfiguration.ResolveForCall(state, allowCloud, "luna", primary.Account)
-                : null;
-        return DecisionConfiguration.ResolveForCall(state, allowCloud, escalate, primary.Account);
+        var target = DecisionConfiguration.EscalationTarget(primary, DecisionConfiguration.EffectiveEscalate(state.Settings, escalate));
+        return target is null ? null : DecisionConfiguration.ResolveForCall(state, allowCloud, target, primary.Account);
     }
 
     internal static Decide? Escalation(DecisionEndpoint? endpoint, Func<string, string?>? environment, CancellationToken cancellationToken)

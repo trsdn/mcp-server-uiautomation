@@ -19,6 +19,12 @@ screen order) and text in `values` (only slot names reach the model). Check
 `screen.visibleTexts` on `completed`; on any other outcome read `lastDecision`
 and `steps` and never repeat steps that already acted.
 
+When the fast model is unsure, `uia_run`, `uia_pick` and `uia_choose` ask a
+slower model once (`escalated: true`, `model`); `escalate` (`auto`, `luna`,
+`ms11`, `none` or a model id) overrides the setting saved with
+`uiamcp decision set --escalate`. `uia_verify` escalates only when it is
+explicit, never under `auto`.
+
 For web pages use the separate `mcp-edge` server (`edge_run`), not UIA on a browser window.
 
 ## Tools

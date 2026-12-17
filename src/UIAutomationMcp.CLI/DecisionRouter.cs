@@ -7,10 +7,26 @@ internal static class DecisionRouter
 {
     private static readonly Dictionary<string, (DateTime Stamp, string[] Actions)> Catalog = new(StringComparer.Ordinal);
 
+    /// <summary>`uiamcp choose`: resolves the endpoint and escalation (per-call --escalate, else the persisted one).</summary>
+    public static Task<object> ChooseAsync(
+        IDecisionOptions input, DecisionState state, Func<string, string?>? environment = null,
+        CancellationToken cancellationToken = default, HttpClient? httpClient = null)
+    {
+        var endpoint = DecisionConfiguration.ResolveForCall(state, input);
+        var escalation = RunLoop.ResolveEscalation(state, endpoint, input.HasFlag("--allow-cloud"), input.GetOption("--escalate"));
+        return ChooseAsync(endpoint, input.RequireOption("--goal"), input.GetOption("--choices"), input.GetOption("--app"),
+            input.GetOption("--category"), DecisionCommands.ParseThreshold(input), environment, cancellationToken,
+            httpClient, input.GetOption("--session"), escalation);
+    }
+
+    /// <summary>
+    /// Selects one candidate per group in one request. When any group would be withheld, <paramref name="escalation"/>
+    /// is asked once with the same questions and its answers decide.
+    /// </summary>
     public static async Task<object> ChooseAsync(
         DecisionEndpoint endpoint, string goal, string? choices, string? app, string? category,
         double threshold, Func<string, string?>? environment = null, CancellationToken cancellationToken = default,
-        HttpClient? httpClient = null, string? session = null)
+        HttpClient? httpClient = null, string? session = null, DecisionEndpoint? escalation = null)
     {
         var timer = Stopwatch.StartNew();
         ArgumentException.ThrowIfNullOrWhiteSpace(goal);
@@ -86,18 +102,19 @@ internal static class DecisionRouter
 
         var searchMs = timer.ElapsedMilliseconds;
         var answers = await client.ChooseManyAsync(goal, questions, cancellationToken);
-        var selections = new Dictionary<string, string?>(StringComparer.Ordinal);
-        var confidence = new Dictionary<string, double?>(StringComparer.Ordinal);
-        var index = 0;
-        foreach (var (name, candidates) in groups)
+        var decisionMs = timer.ElapsedMilliseconds - searchMs;
+        var (selections, confidence) = Evaluate(answers);
+        var model = endpoint.Model;
+        long? escalationMs = null;
+
+        // Only an answer that would withhold the selection goes to the slower model, once.
+        if (escalation is not null && selections.Values.Any(value => value is null))
         {
-            var answer = answers[index];
-            confidence[name] = answer.Confidence;
-            selections[name] = !answer.Refused && answer.Confidence >= threshold && answer.Value is not null
-                && keys[index].TryGetValue(answer.Value, out var id)
-                && candidates.Values.Count(v => v.Trim().Equals(candidates[id].Trim(), StringComparison.OrdinalIgnoreCase)) == 1
-                ? id : null;
-            index++;
+            var escalationClient = new DecisionModelClient(escalation, httpClient, environment);
+            answers = await escalationClient.ChooseManyAsync(goal, questions, cancellationToken);
+            (selections, confidence) = Evaluate(answers);
+            model = escalation.Model;
+            escalationMs = timer.ElapsedMilliseconds - searchMs - decisionMs;
         }
 
         var selected = selections.Values.All(value => value is not null);
@@ -107,9 +124,29 @@ internal static class DecisionRouter
             selections = selected ? selections : null,
             confidence,
             threshold,
-            model = endpoint.Model,
-            timingsMs = new { search = searchMs, decision = timer.ElapsedMilliseconds - searchMs, total = timer.ElapsedMilliseconds }
+            model,
+            escalated = escalationMs is not null,
+            timingsMs = new { search = searchMs, decision = decisionMs, escalation = escalationMs, total = timer.ElapsedMilliseconds }
         };
+
+        (Dictionary<string, string?> Selections, Dictionary<string, double?> Confidence) Evaluate(DecisionModelAnswer[] replies)
+        {
+            var chosen = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var scores = new Dictionary<string, double?>(StringComparer.Ordinal);
+            var index = 0;
+            foreach (var (name, candidates) in groups)
+            {
+                var answer = replies[index];
+                scores[name] = answer.Confidence;
+                chosen[name] = !answer.Refused && answer.Confidence >= threshold && answer.Value is not null
+                    && keys[index].TryGetValue(answer.Value, out var id)
+                    && candidates.Values.Count(v => v.Trim().Equals(candidates[id].Trim(), StringComparison.OrdinalIgnoreCase)) == 1
+                    ? id : null;
+                index++;
+            }
+
+            return (chosen, scores);
+        }
     }
 
     private static Dictionary<string, Dictionary<string, string>> ParseGroups(string? json)

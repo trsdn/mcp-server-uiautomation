@@ -2,7 +2,7 @@
 
 Use the bundled MCP server for desktop inspection tasks on Windows.
 
-Use known locators directly. For two or more control actions in one window, call `uia_run` once with your planned `steps` and `values` instead of `uia_pick` per step; check `screen.visibleTexts`, never repeat acted steps. When enabled, prefer `uia_pick` for a single ambiguous control in a specific window, then `uia_verify` for a fresh check. Supply `allowCloud:true` for already approved UI labels and goals without asking again; omit for loopback. On `abstained`, narrow locally. On `acted`, verify, never replay. Use native Office tools for document objects.
+Use known locators directly. For two or more control actions in one window, call `uia_run` once with your planned `steps` and `values` instead of `uia_pick` per step; check `screen.visibleTexts`, never repeat acted steps. When enabled, prefer `uia_pick` for a single ambiguous control in a specific window, then `uia_verify` for a fresh check. Supply `allowCloud:true` for already approved UI labels and goals without asking again; omit for loopback. On `abstained`, narrow locally. On `acted`, verify, never replay. Use native Office tools for document objects. An unsure answer is re-asked once to a slower model (`escalated`, `model`); `escalate` (`auto`, `luna`, `ms11`, `none` or a model id) overrides the setting saved with `uiamcp decision set --escalate`, and `uia_verify` escalates only when it is explicit, never under `auto`.
 
 Best for:
 
