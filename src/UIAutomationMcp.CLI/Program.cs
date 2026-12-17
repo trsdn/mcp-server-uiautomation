@@ -1,75 +1,114 @@
 using System.Text.Json;
 using System.Globalization;
+using UIAutomationMcp.CLI;
 using UIAutomationMcp.ComInterop;
 using UIAutomationMcp.Service;
 
-var service = new UiAutomationService();
+return await CliHost.RunAsync(args, RunInvocationAsync);
 
-try
+static async Task<int> RunInvocationAsync(string[] args, CliContext context)
 {
-    var filteredArgs = CliInput.StripQuietFlags(args);
-    if (filteredArgs.Length == 0 || CliInput.ContainsHelpFlag(filteredArgs))
+    var service = new UiAutomationService();
+    try
     {
-        WriteHelp();
-        return;
+        var filteredArgs = CliInput.StripQuietFlags(args);
+        if (filteredArgs.Length == 0 || CliInput.ContainsHelpFlag(filteredArgs))
+        {
+            WriteHelp(context.Out);
+            return 0;
+        }
+
+        var command = filteredArgs[0].Trim().ToLowerInvariant();
+
+        if (command is "--version" or "-v" or "version")
+        {
+            context.Out.WriteLine(System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0");
+            return 0;
+        }
+
+        var input = new CliInput(filteredArgs.Skip(1).ToArray());
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            WriteIndented = !input.HasFlag("--compact")
+        };
+
+        if (command is "help" or "--help" or "-h")
+        {
+            WriteHelp(context.Out);
+            return 0;
+        }
+
+        if (command == "batch")
+        {
+            using var executionSession = service.BeginExecutionSession();
+            return await BatchRunner.RunAsync(
+                input,
+                (entryCommand, entryInput) => ExecuteAsync(entryCommand, entryInput, context, service),
+                options,
+                context);
+        }
+
+        var result = await ExecuteAsync(command, input, context, service);
+        context.Out.WriteLine(JsonSerializer.Serialize(result, options));
+        return 0;
     }
-
-    var command = filteredArgs[0].Trim().ToLowerInvariant();
-
-    if (command is "--version" or "-v" or "version")
+    catch (Exception ex)
     {
-        Console.WriteLine(System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0");
-        return;
+        context.Error.WriteLine(ex.Message);
+        return 1;
     }
-
-    var input = new CliInput(filteredArgs.Skip(1).ToArray());
-    var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = !input.HasFlag("--compact")
-    };
-
-    object? result = command switch
-    {
-        "desktop" => service.ProbeDesktop(),
-        "snapshot" => service.CaptureSnapshot(),
-        "focused" => service.GetFocusedElement(),
-        "handle" => service.GetElementFromHandle(ParseHandleOption(input)),
-        "find-name" => service.FindFirstByName(input.RequireOption("--name")),
-        "find-class" => service.FindFirstByClassName(input.RequireOption("--class")),
-        "find-automation-id" => service.FindFirstByAutomationId(input.RequireOption("--automation-id")),
-        "inspect" => input.HasFlag("--try")
-            ? service.TryInspect(BuildLocateRequest(input, requireExplicit: false))
-            : service.Inspect(BuildLocateRequest(input, requireExplicit: false)),
-        "find" => service.FindAll(BuildSearchRequest(input)),
-        "children" => service.ListChildren(BuildLocateRequest(input, requireExplicit: true), input.GetOption("--view") ?? "control", ParseOptionalInt(input, "--max-results") ?? 50),
-        "descendants" => service.ListDescendants(BuildLocateRequest(input, requireExplicit: true), input.GetOption("--view") ?? "control", ParseOptionalInt(input, "--max-results") ?? 50),
-        "point" => service.GetElementFromPoint(ParseInt(input, "--x"), ParseInt(input, "--y")),
-        "navigate" => service.Navigate(BuildLocateRequest(input, requireExplicit: true), input.RequireOption("--direction"), input.GetOption("--view") ?? "control"),
-        "text" => service.ReadText(BuildLocateRequest(input, requireExplicit: true), input.GetOption("--find"), input.HasFlag("--match-case"), input.HasFlag("--find-backward")),
-        "selection" => service.ReadSelection(BuildLocateRequest(input, requireExplicit: true)),
-        "table" => service.ReadTable(
-            BuildLocateRequest(input, requireExplicit: true),
-            ParseOptionalInt(input, "--max-rows") ?? 50,
-            ParseOptionalInt(input, "--max-columns") ?? 25),
-        "action" => service.PerformAction(BuildActionRequest(input)),
-        "wait-event" => service.WaitForEvent(BuildEventWaitRequest(input)),
-        "help" or "--help" or "-h" => null,
-        _ => throw new ArgumentException($"Unknown command '{filteredArgs[0]}'.")
-    };
-
-    if (command is "help" or "--help" or "-h")
-    {
-        WriteHelp();
-        return;
-    }
-
-    Console.WriteLine(JsonSerializer.Serialize(result, options));
 }
-catch (Exception ex)
+
+static async Task<object?> ExecuteAsync(string command, CliInput input, CliContext context, UiAutomationService service) => command switch
 {
-    Console.Error.WriteLine(ex.Message);
-    Environment.ExitCode = 1;
-}
+    "choose" => await DecisionRouter.ChooseAsync(
+        DecisionConfiguration.ResolveForCall(DecisionConfiguration.Load(context.Environment, context.WorkingDirectory), input),
+        input.RequireOption("--goal"), input.GetOption("--choices"), input.GetOption("--app"),
+        input.GetOption("--category"), DecisionCommands.ParseThreshold(input), context.Environment,
+        session: input.GetOption("--session")),
+    "pick" => await DecisionCommands.PickAsync(
+        input,
+        service,
+        DecisionConfiguration.Load(context.Environment, context.WorkingDirectory),
+        context.Environment),
+    "verify" => await DecisionCommands.VerifyAsync(
+        input,
+        service,
+        DecisionConfiguration.Load(context.Environment, context.WorkingDirectory),
+        context.Environment),
+    "run" => await RunLoop.RunAsync(
+        input,
+        service,
+        DecisionConfiguration.Load(context.Environment, context.WorkingDirectory),
+        context.Environment),
+    "decision" => DecisionConfiguration.RunCommand(input, context.Environment, context.WorkingDirectory),
+    "desktop" => service.ProbeDesktop(),
+    "snapshot" => service.CaptureSnapshot(),
+    "focused" => service.GetFocusedElement(),
+    "handle" => service.GetElementFromHandle(ParseHandleOption(input)),
+    "find-name" => service.FindFirstByName(input.RequireOption("--name")),
+    "find-class" => service.FindFirstByClassName(input.RequireOption("--class")),
+    "find-automation-id" => service.FindFirstByAutomationId(input.RequireOption("--automation-id")),
+    "inspect" => input.HasFlag("--try")
+        ? service.TryInspect(BuildLocateRequest(input, requireExplicit: false))
+        : service.Inspect(BuildLocateRequest(input, requireExplicit: false)),
+    "find" => input.HasFlag("--summary")
+        ? service.FindSummaries(BuildSearchRequest(input))
+        : service.FindAll(BuildSearchRequest(input)),
+    "children" => service.ListChildren(BuildLocateRequest(input, requireExplicit: true), input.GetOption("--view") ?? "control", ParseOptionalInt(input, "--max-results") ?? 50),
+    "descendants" => service.ListDescendants(BuildLocateRequest(input, requireExplicit: true), input.GetOption("--view") ?? "control", ParseOptionalInt(input, "--max-results") ?? 50),
+    "point" => service.GetElementFromPoint(ParseInt(input, "--x"), ParseInt(input, "--y")),
+    "navigate" => service.Navigate(BuildLocateRequest(input, requireExplicit: true), input.RequireOption("--direction"), input.GetOption("--view") ?? "control"),
+    "text" => service.ReadText(BuildLocateRequest(input, requireExplicit: true), input.GetOption("--find"), input.HasFlag("--match-case"), input.HasFlag("--find-backward")),
+    "selection" => service.ReadSelection(BuildLocateRequest(input, requireExplicit: true)),
+    "table" => service.ReadTable(
+        BuildLocateRequest(input, requireExplicit: true),
+        ParseOptionalInt(input, "--max-rows") ?? 50,
+        ParseOptionalInt(input, "--max-columns") ?? 25),
+    "action" => service.PerformAction(BuildActionRequest(input)),
+    "wait-event" => service.WaitForEvent(BuildEventWaitRequest(input)),
+    _ => throw new ArgumentException($"Unknown command '{command}'.")
+};
 
 static UiAutomationLocateRequest BuildLocateRequest(CliInput input, bool requireExplicit)
 {
@@ -190,7 +229,10 @@ static UiAutomationActionRequest BuildActionRequest(CliInput input)
         SecondNumberValue = TryParseDouble(secondValue ?? input.GetOption("--second-number")),
         IntValue = TryParseInt(input.GetOption("--int")),
         MatchCase = input.HasFlag("--match-case"),
-        SearchBackward = input.HasFlag("--find-backward")
+        SearchBackward = input.HasFlag("--find-backward"),
+        Foreground = input.HasFlag("--foreground"),
+        Replace = input.HasFlag("--replace"),
+        AtCaret = input.HasFlag("--at-caret")
     };
 }
 
@@ -244,80 +286,127 @@ static double? TryParseDouble(string? value)
 static int? TryParseInt(string? value)
     => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
 
-static void WriteHelp()
+static void WriteHelp(TextWriter output)
 {
-    Console.WriteLine("UIAutomationMcp CLI");
-    Console.WriteLine("Commands:");
-    Console.WriteLine("  desktop");
-    Console.WriteLine("  snapshot");
-    Console.WriteLine("  focused");
-    Console.WriteLine("  handle --handle <hwnd>");
-    Console.WriteLine("  point --x <x> --y <y>");
-    Console.WriteLine("  find-name --name <text>");
-    Console.WriteLine("  find-class --class <class>");
-    Console.WriteLine("  find-automation-id --automation-id <id>");
-    Console.WriteLine("  inspect [locator flags] [--try]");
-    Console.WriteLine("    --try                          return null and exit 0 when nothing matches, instead of failing");
-    Console.WriteLine("  find [locator flags] [--max-results <n>]");
-    Console.WriteLine("  children [locator flags] [--view raw|control|content] [--max-results <n>]");
-    Console.WriteLine("  descendants [locator flags] [--view raw|control|content] [--max-results <n>]");
-    Console.WriteLine("  navigate [locator flags] --direction <parent|first-child|last-child|next-sibling|previous-sibling|normalize> [--view raw|control|content]");
-    Console.WriteLine("  text [locator flags] [--find <text>] [--match-case] [--find-backward]");
-    Console.WriteLine("    --find <text>                  locate a run and report its offset, length and screen rectangles");
-    Console.WriteLine("    --match-case                   search case-sensitively (default is case-insensitive)");
-    Console.WriteLine("    --find-backward                search from the end, so the last match wins");
-    Console.WriteLine("  selection [locator flags]");
-    Console.WriteLine("  table [locator flags] [--max-rows <n>] [--max-columns <n>]");
-    Console.WriteLine("    reads a Grid/Table control as a cell matrix (defaults: 50 rows, 25 columns)");
-    Console.WriteLine("  action <focus|invoke|set-value|expand|collapse|toggle|select|add-to-selection|remove-from-selection|maximize|minimize|restore|close|move|resize|rotate|scroll|scroll-percent|scroll-into-view|select-text|move-caret|scroll-text-into-view|set-range-value|set-view|dock|realize|default-action> [values] [locator flags]");
-    Console.WriteLine("    rotate <degrees>               rotates a Transform control; fails naming the capability when canRotate is false");
-    Console.WriteLine("    scroll-into-view               asks the container to bring the element into view (ScrollItem); pairs with realize");
-    Console.WriteLine("    select-text <text> | --int <startOffset> [--number <length>]   selects a run of text");
-    Console.WriteLine("    move-caret <text> | --int <offset>                             places the caret without selecting");
-    Console.WriteLine("    scroll-text-into-view <text> | --int <startOffset>             scrolls a text run into view");
-    Console.WriteLine("    text verbs also accept --match-case and --find-backward when addressed by text");
-    Console.WriteLine("    set-view <view-id|view-name>   switches a MultipleView control (see multipleViewPattern.supportedViews)");
-    Console.WriteLine("    dock <top|left|bottom|right|fill|none>");
-    Console.WriteLine("    realize                        realizes a virtualized item so it can be read or acted on");
-    Console.WriteLine("    default-action                 runs the MSAA default action (LegacyIAccessible) for controls with no modern actionable pattern");
-    Console.WriteLine("  wait-event --event-kind <focus|automation|property|structure|text-edit|notification|changes|active-text-position> [--timeout-ms <ms>] [--event-id <id>] [--property-id <id>] [--change-id <id>] [locator flags]");
-    Console.WriteLine("    notification                   observes provider announcements (\"File saved\", \"3 results found\") in displayString");
-    Console.WriteLine("    changes                        observes batched provider changes; --change-id defaults to 90000 (UIA_SummaryChangeId)");
-    Console.WriteLine("    active-text-position           observes caret/active-position moves in a text provider, with a document offset");
-    Console.WriteLine("    text-edit                      observes auto-correct, IME composition, and auto-complete changes (TextEdit pattern)");
-    Console.WriteLine("    drag and drop are automation events: --event-kind automation --event-id 20026 (drag start), 20027 (cancel),");
-    Console.WriteLine("      20028 (complete), 20029 (drag enter), 20030 (drag leave), 20031 (dropped)");
-    Console.WriteLine();
-    Console.WriteLine("Locator flags:");
-    Console.WriteLine("  --root");
-    Console.WriteLine("  --focused");
-    Console.WriteLine("  --from-focused");
-    Console.WriteLine("  --handle <hwnd>");
-    Console.WriteLine("  --x <x> --y <y>");
-    Console.WriteLine("  --name <text>");
-    Console.WriteLine("  --class <class>");
-    Console.WriteLine("  --automation-id <id>");
-    Console.WriteLine("  --framework-id <id>");
-    Console.WriteLine("  --control-type <id>");
-    Console.WriteLine("  --process-id <pid>");
-    Console.WriteLine("  --not-name <text>                exclude elements whose name matches");
-    Console.WriteLine("  --not-class <class>              exclude elements whose class name matches");
-    Console.WriteLine("  --not-automation-id <id>         exclude elements whose automation id matches");
-    Console.WriteLine("  --not-control-type <id>          exclude elements of this control type");
-    Console.WriteLine("  --scope <element|children|descendants|subtree>");
-    Console.WriteLine("  --no-virtualized                 do not ask ItemContainer providers for items missing from the live tree");
-    Console.WriteLine("  --cache");
-    Console.WriteLine("  --cache-scope <element|children|descendants|subtree>");
-    Console.WriteLine("  --cache-view <raw|control|content>");
-    Console.WriteLine();
-    Console.WriteLine("Global flags:");
-    Console.WriteLine("  --compact                        emit single-line JSON instead of indented JSON");
-    Console.WriteLine("  -q, --quiet                      accepted for scripting compatibility");
-    Console.WriteLine("  -h, --help                       show this help");
-    Console.WriteLine("  -v, --version                    show version");
+    output.WriteLine("UIAutomationMcp CLI");
+    output.WriteLine("Commands:");
+    output.WriteLine("  desktop");
+    output.WriteLine("  snapshot");
+    output.WriteLine("  focused");
+    output.WriteLine("  handle --handle <hwnd>");
+    output.WriteLine("  point --x <x> --y <y>");
+    output.WriteLine("  find-name --name <text>");
+    output.WriteLine("  find-class --class <class>");
+    output.WriteLine("  find-automation-id --automation-id <id>");
+    output.WriteLine("  inspect [locator flags] [--try]");
+    output.WriteLine("    --try                          return null and exit 0 when nothing matches, instead of failing");
+    output.WriteLine("  find [locator flags] [--max-results <n>] [--summary]");
+    output.WriteLine("    --summary                      return identity, state, bounds and available patterns, fetched in one");
+    output.WriteLine("                                   cached call per element; much faster than full inspection");
+    output.WriteLine("    desktop-wide subtree/descendants searches run one search per top-level window in parallel;");
+    output.WriteLine("    results and order are unchanged. UIAMCP_PARALLEL_SEARCH=off searches sequentially");
+    output.WriteLine("  children [locator flags] [--view raw|control|content] [--max-results <n>]");
+    output.WriteLine("  descendants [locator flags] [--view raw|control|content] [--max-results <n>]");
+    output.WriteLine("  navigate [locator flags] --direction <parent|first-child|last-child|next-sibling|previous-sibling|normalize> [--view raw|control|content]");
+    output.WriteLine("  text [locator flags] [--find <text>] [--match-case] [--find-backward]");
+    output.WriteLine("    --find <text>                  locate a run and report its offset, length and screen rectangles");
+    output.WriteLine("    --match-case                   search case-sensitively (default is case-insensitive)");
+    output.WriteLine("    --find-backward                search from the end, so the last match wins");
+    output.WriteLine("  selection [locator flags]");
+    output.WriteLine("  table [locator flags] [--max-rows <n>] [--max-columns <n>]");
+    output.WriteLine("    reads a Grid/Table control as a cell matrix (defaults: 50 rows, 25 columns)");
+    output.WriteLine("  action <focus|invoke|set-value|type|press|expand|collapse|toggle|select|add-to-selection|remove-from-selection|maximize|minimize|restore|close|move|resize|rotate|scroll|scroll-percent|scroll-into-view|select-text|move-caret|scroll-text-into-view|set-range-value|set-view|dock|realize|default-action> [values] [locator flags]");
+    output.WriteLine("    set-value <text>               sets the Value pattern and reads it back; fails when the control ignores it");
+    output.WriteLine("    type <text> [--replace|--at-caret] [--foreground]   types like a user; a real line break is Enter and a real");
+    output.WriteLine("      tab is Tab (PowerShell \"`n\", \"`t\"). The CLI types \\n literally, so Windows paths stay intact. Only the");
+    output.WriteLine("      text before the first Enter or Tab is checked; the rest is sent once that text arrived");
+    output.WriteLine("    press <keys> [--foreground]    presses keys or chords: \"Enter\", \"Ctrl+A Delete\", \"Shift+Tab\", F1-F24");
+    output.WriteLine("    type appends after the existing text; --replace replaces it, --at-caret inserts at the caret or");
+    output.WriteLine("      selection (after select-text or move-caret)");
+    output.WriteLine("    --foreground                   keys go through SendInput: the window comes forward, the element is focused,");
+    output.WriteLine("                                   the keys are sent and the previous window is restored. Without it keys are");
+    output.WriteLine("                                   posted to the control's own window without touching the foreground; that");
+    output.WriteLine("                                   fails fast for Chromium/Electron and for elements without their own window,");
+    output.WriteLine("                                   and modifier chords always need --foreground");
+    output.WriteLine("    rotate <degrees>               rotates a Transform control; fails naming the capability when canRotate is false");
+    output.WriteLine("    scroll-into-view               asks the container to bring the element into view (ScrollItem); pairs with realize");
+    output.WriteLine("    select-text <text> | --int <startOffset> [--number <length>]   selects a run of text");
+    output.WriteLine("    move-caret <text> | --int <offset>                             places the caret without selecting");
+    output.WriteLine("    scroll-text-into-view <text> | --int <startOffset>             scrolls a text run into view");
+    output.WriteLine("    text verbs also accept --match-case and --find-backward when addressed by text");
+    output.WriteLine("    set-view <view-id|view-name>   switches a MultipleView control (see multipleViewPattern.supportedViews)");
+    output.WriteLine("    dock <top|left|bottom|right|fill|none>");
+    output.WriteLine("    realize                        realizes a virtualized item so it can be read or acted on");
+    output.WriteLine("    default-action                 runs the MSAA default action (LegacyIAccessible) for controls with no modern actionable pattern");
+    output.WriteLine("  choose --goal <intent> [--app <word|ppt|excel|visio> --category <name> [--session <id>]] [--choices <JSON>] [--allow-cloud]");
+    output.WriteLine("    Select an Office command and/or named targets in one decision request. Does not execute commands.");
+    output.WriteLine("  pick --goal <intent> [locator flags] [--action <verb> [--value <text>]] [--allow-cloud]");
+    output.WriteLine("    selects from bounded UI elements; acts only when --action is explicit and the target is enabled, visible, and unique");
+    output.WriteLine("  verify --expect <condition> [locator flags] [--allow-cloud]");
+    output.WriteLine("    assesses a UI state against observed element metadata");
+    output.WriteLine("  run --goal <intent> --handle <hwnd> [--steps <JSON array>] [--values <JSON>] [--max-steps <1..20>] [--foreground] [--allow-cloud]");
+    output.WriteLine("    runs a multi-step journey locally: observe numbered controls, decide, act, wait until settled, repeat;");
+    output.WriteLine("    --steps [\"type the order number\",\"click Find\"] gives the order (one control action each, recommended);");
+    output.WriteLine("    without --steps the model infers the order and abstains when several actions fit equally.");
+    output.WriteLine("    stops on done, abstention, a stale/duplicate target, a repeated action or the step limit (default 8).");
+    output.WriteLine("    --escalate auto|none|<model>: when the fast model is unsure, re-ask that step once with a slower model");
+    output.WriteLine("      (auto = Luna behind the default System One endpoint); results show escalations and the deciding model");
+    output.WriteLine("    --values {\"query\":\"text\"} names text the run may type; only slot names reach the model, never the text");
+    output.WriteLine("    a field that ignores set-value is typed into instead (type --replace); --foreground lets that typing");
+    output.WriteLine("      bring the window forward briefly when background keys are refused or do not arrive");
+    output.WriteLine("    pick, verify and run are off until `decision enable`; they support --model <ms11|luna|model-id> [--account <gh-user>] [--threshold <0.5..1>] [--max-results <1..50>]");
+    output.WriteLine("    --allow-cloud                   required unless the endpoint is loopback; sends the goal/expectation and limited UI element metadata");
+    output.WriteLine("  decision [status|enable|disable|reset]");
+    output.WriteLine("  decision set [--preset ms11|luna] [--endpoint <url>] [--format decisions|systemone] [--model <id>] [--auth gh|none|env:<VAR>] [--account <gh-user>]");
+    output.WriteLine("    persists the decision switch and endpoint (default %APPDATA%\\uiamcp\\decision.json; override with UIAMCP_DECISION_CONFIG)");
+    output.WriteLine("    UIAMCP_DECISIONS=on|off overrides the switch; --auth gh is only accepted for *.githubcopilot.com endpoints");
+    output.WriteLine("  wait-event --event-kind <focus|automation|property|structure|text-edit|notification|changes|active-text-position> [--timeout-ms <ms>] [--event-id <id>] [--property-id <id>] [--change-id <id>] [locator flags]");
+    output.WriteLine("    notification                   observes provider announcements (\"File saved\", \"3 results found\") in displayString");
+    output.WriteLine("    changes                        observes batched provider changes; --change-id defaults to 90000 (UIA_SummaryChangeId)");
+    output.WriteLine("    active-text-position           observes caret/active-position moves in a text provider, with a document offset");
+    output.WriteLine("    text-edit                      observes auto-correct, IME composition, and auto-complete changes (TextEdit pattern)");
+    output.WriteLine("    drag and drop are automation events: --event-kind automation --event-id 20026 (drag start), 20027 (cancel),");
+    output.WriteLine("      20028 (complete), 20029 (drag enter), 20030 (drag leave), 20031 (dropped)");
+    output.WriteLine("  batch [--input <file>] [--stop-on-error]");
+    output.WriteLine("    runs a JSON array or NDJSON of {\"command\":\"find\",\"args\":[\"--name\",\"OK\"]} entries in one process;");
+    output.WriteLine("    args may also be an object ({\"name\":\"OK\",\"summary\":true}); positionals go in command (\"action invoke\").");
+    output.WriteLine("    Prints one compact line per entry: index, command, success, result or error, elapsedMs. Exit 1 if any failed.");
+    output.WriteLine("  service <status|start|stop|run> [--idle-minutes <n>]");
+    output.WriteLine("    commands run in a background process that keeps .NET and UI Automation loaded. The first call starts it");
+    output.WriteLine("    and still runs itself; later calls forward arguments, working directory, environment and stdin to it.");
+    output.WriteLine("    It stops after 15 idle minutes (UIAMCP_DAEMON_IDLE_MINUTES or --idle-minutes). UIAMCP_DAEMON=off runs");
+    output.WriteLine("    every command in its own process; elevated processes never use it. Run `uiamcp service stop` before updating.");
+    output.WriteLine();
+    output.WriteLine("Locator flags:");
+    output.WriteLine("  --root");
+    output.WriteLine("  --focused");
+    output.WriteLine("  --from-focused");
+    output.WriteLine("  --handle <hwnd>");
+    output.WriteLine("  --x <x> --y <y>");
+    output.WriteLine("  --name <text>");
+    output.WriteLine("  --class <class>");
+    output.WriteLine("  --automation-id <id>");
+    output.WriteLine("  --framework-id <id>");
+    output.WriteLine("  --control-type <id>");
+    output.WriteLine("  --process-id <pid>");
+    output.WriteLine("  --not-name <text>                exclude elements whose name matches");
+    output.WriteLine("  --not-class <class>              exclude elements whose class name matches");
+    output.WriteLine("  --not-automation-id <id>         exclude elements whose automation id matches");
+    output.WriteLine("  --not-control-type <id>          exclude elements of this control type");
+    output.WriteLine("  --scope <element|children|descendants|subtree>");
+    output.WriteLine("  --no-virtualized                 do not ask ItemContainer providers for items missing from the live tree");
+    output.WriteLine("  --cache");
+    output.WriteLine("  --cache-scope <element|children|descendants|subtree>");
+    output.WriteLine("  --cache-view <raw|control|content>");
+    output.WriteLine();
+    output.WriteLine("Global flags:");
+    output.WriteLine("  --compact                        emit single-line JSON instead of indented JSON");
+    output.WriteLine("  -q, --quiet                      accepted for scripting compatibility");
+    output.WriteLine("  -h, --help                       show this help");
+    output.WriteLine("  -v, --version                    show version");
 }
 
-internal sealed class CliInput
+internal sealed class CliInput : IDecisionOptions
 {
     private static readonly HashSet<string> KnownBooleanFlags = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -328,9 +417,15 @@ internal sealed class CliInput
         "--match-case",
         "--find-backward",
         "--no-virtualized",
+        "--allow-cloud",
+        "--foreground",
+        "--replace",
+        "--at-caret",
         "--cache",
         "--compact",
-        "--quiet"
+        "--quiet",
+        "--stop-on-error",
+        "--summary"
     };
 
     private readonly Dictionary<string, string> options = new(StringComparer.OrdinalIgnoreCase);

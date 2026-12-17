@@ -1,4 +1,7 @@
+using System.ComponentModel;
+using System.Text.Json;
 using ModelContextProtocol.Server;
+using UIAutomationMcp.CLI;
 using UIAutomationMcp.ComInterop;
 using UIAutomationMcp.Service;
 
@@ -7,6 +10,67 @@ namespace UIAutomationMcp.McpServer.Tools;
 [McpServerToolType]
 public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutomationToolsBase
 {
+    [McpServerTool(Name = "uia_choose")]
+    [Description("Choose an Office action and target in ONE decision request. Supply app/category (word/paragraph, ppt/slide, excel/sheet, visio/page) plus an existing CLI session, or choices like {\"slide\":{\"id1\":\"Budget\",\"id2\":\"Plan\"}}. Never executes the selection. Only allow cloud with permission to send goal, names and text excerpts.")]
+    public async Task<string> Choose(string goal, string? app = null, string? category = null,
+        JsonElement? choices = null, string? session = null, double threshold = 0.75, bool allowCloud = false,
+        CancellationToken cancellationToken = default)
+    {
+        return await DecideAsync(allowCloud, endpoint => DecisionRouter.ChooseAsync(endpoint, goal,
+            choices?.GetRawText(), app, category, threshold, cancellationToken: cancellationToken, session: session));
+    }
+
+    [McpServerTool(Name = "uia_pick")]
+    [Description("Find and choose one control in a window using a decision model. Omit action to inspect only. An explicit action is performed only after unique re-resolution. Cloud use requires permission to send visible labels and goal.")]
+    public Task<string> Pick(string goal, long handle, int? controlType = null, string? action = null,
+        string? value = null, int maxResults = 25, double threshold = 0.75, bool allowCloud = false,
+        CancellationToken cancellationToken = default) =>
+        DecideAsync(allowCloud, endpoint => DecisionCommands.PickAsync(service, endpoint, goal,
+            WindowSearch(handle, controlType, maxResults), threshold, action, value, null, cancellationToken));
+
+    [McpServerTool(Name = "uia_verify")]
+    [Description("Check an expectation against a fresh bounded window snapshot. Does not perform an action. Cloud use requires permission to send visible labels and expectation.")]
+    public Task<string> Verify(string expectation, long handle, int? controlType = null,
+        int maxResults = 25, double threshold = 0.75, bool allowCloud = false,
+        CancellationToken cancellationToken = default) =>
+        DecideAsync(allowCloud, endpoint => DecisionCommands.VerifyAsync(service, endpoint, expectation,
+            WindowSearch(handle, controlType, maxResults), threshold, null, cancellationToken));
+
+    [McpServerTool(Name = "uia_run")]
+    [Description("Complete a multi-step UI journey in one call: the server repeatedly observes the window's controls, asks the decision model for the next action, acts and waits for the UI to settle. Stable targets are reused only within this run and only after checking their live runtime ID and state; every new observation invalidates the prior target set. Prefer passing steps (ordered sub-steps you planned, one control action each); without steps the model infers the order from the goal and may abstain when several actions fit. Use instead of many uia_pick calls. values maps slot names to text the run may type; only slot names reach the model.     Stops on abstention, stale or duplicate targets, repeated actions or maxSteps. A field that ignores set-value is typed into instead; foreground: true lets that typing bring the window forward briefly (only with the user's consent to touch the desktop). Cloud use requires permission to send the goal, steps, control labels and visible texts.")]
+    public Task<string> Run(string goal, long handle, string[]? steps = null, JsonElement? values = null, int maxSteps = 8,
+            double threshold = 0.75, bool allowCloud = false, string? escalate = null, bool foreground = false,
+            CancellationToken cancellationToken = default) =>
+        DecideAsync(allowCloud, endpoint => RunLoop.RunAsync(service, endpoint, handle,
+                new RunLoop.Settings(goal, RunLoop.ParseValues(values?.GetRawText()), maxSteps, threshold, Steps: steps,
+                    AllowForegroundInput: foreground),
+            null, cancellationToken, RunLoop.ResolveEscalation(DecisionConfiguration.Load(), endpoint, allowCloud, escalate)));
+
+    private static UiAutomationSearchRequest WindowSearch(long handle, int? controlType, int maxResults)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(handle);
+        return new UiAutomationSearchRequest
+        {
+            WindowHandle = handle,
+            ControlType = controlType,
+            MaxResults = maxResults,
+            Scope = "descendants"
+        };
+    }
+
+    private async Task<string> DecideAsync(bool allowCloud, Func<DecisionEndpoint, Task<object>> decide)
+    {
+        try
+        {
+            var result = await decide(DecisionConfiguration.ResolveForCall(DecisionConfiguration.Load(), allowCloud));
+            return Execute(() => result);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return Error(ex);
+        }
+    }
+
     [McpServerTool(Name = "uia_desktop")]
     public string Desktop() => Execute(service.ProbeDesktop);
 
@@ -283,6 +347,7 @@ public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutom
         }));
 
     [McpServerTool(Name = "uia_action")]
+    [Description("Perform a UI Automation action on one located element. set-value writes the Value pattern and fails when the control ignores it. type (value = text, \\n is Enter, \\t is Tab) appends after the existing text; replace: true replaces it, atCaret: true inserts at the caret or selection. press (value = keys such as \"Enter\" or \"Ctrl+A Delete\") presses keys. type and press send real keys: by default they are posted to the control's own window without changing the foreground, which fails fast for Chromium/Electron content and elements without their own window. foreground: true brings the window forward briefly, focuses the element, sends the keys with SendInput and restores the previous window; only use it when the user allows the desktop to be touched.")]
     public string Action(
         string action,
         string? value = null,
@@ -305,7 +370,10 @@ public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutom
         string scope = "subtree",
         bool realizeVirtualized = true,
         bool matchCase = false,
-        bool findBackward = false) =>
+        bool findBackward = false,
+        bool foreground = false,
+        bool replace = false,
+        bool atCaret = false) =>
         Execute(() => service.PerformAction(new UiAutomationActionRequest
         {
             Action = action,
@@ -316,7 +384,10 @@ public sealed class UiAutomationQueryTool(UiAutomationService service) : UiAutom
             SecondNumberValue = secondNumber,
             IntValue = intValue,
             MatchCase = matchCase,
-            SearchBackward = findBackward
+            SearchBackward = findBackward,
+            Foreground = foreground,
+            Replace = replace,
+            AtCaret = atCaret
         }));
 
     private static UiAutomationLocateRequest CreateLocateRequest(

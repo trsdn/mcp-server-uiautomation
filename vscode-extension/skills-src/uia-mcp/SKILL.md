@@ -2,6 +2,8 @@
 
 Use the bundled MCP server for desktop inspection tasks on Windows.
 
+Use known locators directly. For two or more control actions in one window, call `uia_run` once with your planned `steps` and `values` instead of `uia_pick` per step; check `screen.visibleTexts`, never repeat acted steps. When enabled, prefer `uia_pick` for a single ambiguous control in a specific window, then `uia_verify` for a fresh check. Supply `allowCloud:true` for already approved UI labels and goals without asking again; omit for loopback. On `abstained`, narrow locally. On `acted`, verify, never replay. Use native Office tools for document objects.
+
 Best for:
 
 - reading the focused element
@@ -16,7 +18,7 @@ Best for:
 - reading text and selection state, including caret offset, annotations, and TextChild containers
 - reading tabular controls as a cell matrix with row and column headers
 - waiting for focus, automation, property, structure, or text-edit events
-- running supported actions such as focus, invoke, set-value, toggle, expand/collapse, window state changes, move/resize, scroll, range-value updates, view switching, docking, realizing virtualized items, and MSAA default actions
+- running supported actions such as focus, invoke, set-value (verified by reading the value back), keyboard input (`type`, `press`; background by default, `foreground: true` only with the user's consent and required for Chromium/Electron content), toggle, expand/collapse, window state changes, move/resize, scroll, range-value updates, view switching, docking, realizing virtualized items, and MSAA default actions
 
 Useful MCP workflows:
 
@@ -57,3 +59,5 @@ fake one. Elements report `dragPattern` (`isGrabbed`, `dropEffect`, `grabbedItem
 `eventKind: "automation"` and event id 20026 (drag start), 20027 (cancel), 20028
 (complete), 20029 (drag enter), 20030 (drag leave) or 20031 (dropped); results include a
 readable `eventName`.
+
+For web pages use the separate Edge server (`edgecli` / `mcp-edge`), not UIA on a browser window.

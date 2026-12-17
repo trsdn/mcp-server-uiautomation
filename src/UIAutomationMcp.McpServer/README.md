@@ -66,6 +66,10 @@ npx -y uia-mcp
 
 | Tool | Purpose |
 | --- | --- |
+| `uia_choose` | Choose an Office action and target or multiple named candidates in one model request; never executes |
+| `uia_pick` | Find a control in a window by goal and optionally perform an explicitly requested action after re-resolution |
+| `uia_run` | Run a planned multi-step journey (observe, decide, act, settle per step) in one call; text slots never reach the model |
+| `uia_verify` | Check an expectation against a fresh window observation |
 | `uia_desktop` | Probe the UI Automation root and COM bootstrap |
 | `uia_snapshot` | Capture a snapshot of the current desktop state |
 | `uia_focused` | Inspect the currently focused element |
@@ -82,8 +86,21 @@ npx -y uia-mcp
 | `uia_text` | Read text content, caret, annotations, TextChild container, and IME composition state |
 | `uia_selection` | Read selection state via the Selection pattern |
 | `uia_table` | Read a Grid/Table control as a cell matrix with headers |
-| `uia_action` | Invoke, focus, toggle, expand, scroll, resize, and more |
+| `uia_action` | Invoke, focus, set-value, type, press, toggle, expand, scroll, resize, and more |
 | `uia_wait_event` | Wait for focus, property, structure, automation, or text-edit events |
+
+Decision tools are disabled by default. Configure with `uiamcp decision status`,
+`uiamcp decision enable` or `uiamcp decision disable`. Non-loopback models
+require `allowCloud: true` per request. Only grant it when authorized to
+share the goal, UI labels and any document excerpts. Example `uia_choose` input:
+
+```json
+{"app":"ppt","category":"slide","goal":"Duplicate the budget slide","choices":{"slide":{"s1":"Agenda","s2":"Budget"}}}
+```
+
+Alternatively pass `session` for a live Office **CLI** session rather than
+`choices`. Supported pairs: word/paragraph, ppt/slide, excel/sheet, visio/page.
+Check `outcome` before using `selections`; never treat abstention as a match.
 
 ## Requirements
 

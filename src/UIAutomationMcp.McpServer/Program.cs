@@ -40,6 +40,10 @@ internal static class Program
 
                     Use the snapshot and focused-element tools for inspection.
                     Use the search tools for lookup by name, class name, automation id, or window handle.
+                    Prefer known IDs. For ambiguous Office commands and targets use uia_choose once with the available choices.
+                    Use uia_pick for window-scoped selection, uia_verify for a fresh check. Do not act on abstentions.
+                    For two or more control actions in one window, call uia_run once with planned steps instead of uia_pick per step.
+                    Never grant allowCloud without permission to send the goal and candidate labels or document excerpts.
                     This server runs on Windows and requires an interactive desktop session.
                     """;
             })

@@ -6,10 +6,29 @@ description: Inspect and drive live Windows desktop UI through the UIAutomationM
 Use the UIAutomationMcp MCP server to see and drive real Windows desktop UI.
 Every tool returns JSON.
 
+Use known locators directly. For ambiguous controls, prefer one window-scoped
+`uia_pick` over repeated tree reads. Pass `allowCloud:true` for already approved
+goals and UI labels without asking again; omit it for loopback. Only request
+an action the user intended. On `acted`, verify instead of repeating it. On
+`abstained`, narrow locally. Use native Office decision tools for document
+objects; UIA is for controls and dialogs.
+
+For two or more control actions in one window, call `uia_run` once instead of
+`uia_pick` per step: pass your planned `steps` (one control action each, in
+screen order) and text in `values` (only slot names reach the model). Check
+`screen.visibleTexts` on `completed`; on any other outcome read `lastDecision`
+and `steps` and never repeat steps that already acted.
+
+For web pages use the separate `mcp-edge` server (`edge_run`), not UIA on a browser window.
+
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
+| `uia_run` | Run a planned multi-step journey in one call: decide, act and settle per step on the server |
+| `uia_pick` | Select a control by goal in a window, optionally acting after re-resolution |
+| `uia_verify` | Check an expectation against a fresh observation |
+| `uia_choose` | Resolve bounded, supplied candidate labels without acting |
 | `uia_desktop` | Probe the desktop root; confirms UI Automation is reachable |
 | `uia_snapshot` | Desktop root plus focused element in one call |
 | `uia_focused` | The element with keyboard focus |
@@ -23,7 +42,7 @@ Every tool returns JSON.
 | `uia_text` | Document text, selection, caret, annotations, IME state, TextChild |
 | `uia_selection` | Selection container state |
 | `uia_table` | Read a Grid/Table control as a cell matrix with headers |
-| `uia_action` | Invoke, focus, toggle, expand, scroll, move, resize, and more |
+| `uia_action` | Invoke, focus, set-value, type, press, toggle, expand, scroll, move, resize, and more |
 | `uia_wait_event` | One-shot wait for a UI Automation event |
 
 ## The locator model
@@ -53,6 +72,21 @@ got a native UI Automation provider, so they look near-empty: generic control
 types, missing names, no usable actions. The data is on the other side of the
 bridge. Check `legacyAccessiblePattern`, and drive them with `uia_action`
 `default-action` when they support no modern actionable pattern.
+
+## Typing and keys
+
+`set-value` reads the value back and fails with "ignores programmatic values"
+when a rich editor or web app keeps its old content; use `type` then.
+`uia_action` `type` appends `value` after the existing text (`replace: true`
+replaces it, `atCaret: true` inserts at the caret after `select-text` or
+`move-caret`); `press` takes keys or chords such as `"Enter"` or
+`"Ctrl+A Delete"`. Both post to the control's own window in the background and
+check that it changed. `foreground: true` uses real keyboard input and briefly
+brings the window forward; it interrupts the user, so use it only when the
+user allows it. Chromium and Electron content (browsers, Teams, VS Code),
+modifier chords and Tab always need it; the background call fails before
+sending anything and says so. `uia_run` types into fields that ignore
+`set-value` and accepts `foreground: true` for the same reason.
 
 ## Reading the output
 

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>uiamcp-fast</AssemblyName>
+    <RootNamespace>UIAutomationMcp.CLI.Native</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <PublishTrimmed>true</PublishTrimmed>
+    <SelfContained>true</SelfContained>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\UIAutomationMcp.CLI\DaemonClient.cs" Link="DaemonClient.cs" />
+    <Compile Include="..\UIAutomationMcp.CLI\DaemonPipe.cs" Link="DaemonPipe.cs" />
+    <Compile Include="..\UIAutomationMcp.CLI\DaemonProtocol.cs" Link="DaemonProtocol.cs" />
+  </ItemGroup>
+
+</Project>

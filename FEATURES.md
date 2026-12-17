@@ -75,7 +75,7 @@
 - read text and selection information
 - read tabular controls as a cell matrix with headers
 - wait for one-shot UIA events
-- execute focus, invoke, value, selection, window, transform (move/resize/rotate), scroll, scroll-into-view, text (select-text/move-caret/scroll-text-into-view), range-value, view-switch, dock, realize, and default-action verbs
+- execute focus, invoke, value (read back after `set-value`), keyboard (`type` with append/`--replace`/`--at-caret`, `press` for keys and chords; posted in the background by default, real input only with `--foreground`), selection, window, transform (move/resize/rotate), scroll, scroll-into-view, text (select-text/move-caret/scroll-text-into-view), range-value, view-switch, dock, realize, and default-action verbs
 
 ### Validation
 - `UIAutomationMcp.Smoke`

@@ -7,6 +7,10 @@ namespace UIAutomationMcp.Service;
 /// </summary>
 public sealed class UiAutomationService
 {
+    public IDisposable BeginExecutionSession() => UiAutomationBootstrap.BeginExecutionSession();
+
+    public void ClearExecutionTargets() => UiAutomationBootstrap.ClearExecutionTargets();
+
     public UiAutomationProbeResult ProbeDesktop() => UiAutomationBootstrap.ProbeDesktop();
 
     public UiAutomationSnapshot CaptureSnapshot() => UiAutomationBootstrap.CaptureSnapshot();
@@ -28,6 +32,11 @@ public sealed class UiAutomationService
     public UiAutomationElementInfo? TryInspect(UiAutomationLocateRequest request) => UiAutomationBootstrap.TryInspect(request);
 
     public IReadOnlyList<UiAutomationElementInfo> FindAll(UiAutomationSearchRequest request) => UiAutomationBootstrap.FindAll(request);
+
+    public IReadOnlyList<UiAutomationElementSummary> FindSummaries(UiAutomationSearchRequest request) => UiAutomationBootstrap.FindSummaries(request);
+
+    public long? TryFindTopLevelWindowHandle(int[] runtimeId, int x, int y) =>
+        UiAutomationBootstrap.TryFindTopLevelWindowHandle(runtimeId, x, y);
 
     public IReadOnlyList<UiAutomationElementInfo> ListChildren(UiAutomationLocateRequest locator, string view = "control", int maxResults = 50) =>
         UiAutomationBootstrap.ListChildren(locator, view, maxResults);

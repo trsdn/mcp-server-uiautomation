@@ -24,12 +24,10 @@ public abstract class UiAutomationToolsBase
         }
         catch (Exception ex)
         {
-            return JsonSerializer.Serialize(new
-            {
-                success = false,
-                errorMessage = ex.Message,
-                isError = true
-            }, JsonOptions);
+            return Error(ex);
         }
     }
+
+    protected static string Error(Exception ex) =>
+        JsonSerializer.Serialize(new { success = false, errorMessage = ex.Message, isError = true }, JsonOptions);
 }

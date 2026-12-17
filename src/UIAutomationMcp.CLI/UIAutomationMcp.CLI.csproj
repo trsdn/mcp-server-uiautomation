@@ -6,6 +6,8 @@
     <AssemblyName>uiamcp</AssemblyName>
     <RootNamespace>UIAutomationMcp.CLI</RootNamespace>
     <NoWarn>$(NoWarn);CS1591;CA1305;CA1826;CA1869;IDE0040</NoWarn>
+    <!-- LibraryImport generates unsafe marshalling code for the background service's Win32 calls. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>uiamcp</ToolCommandName>
