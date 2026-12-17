@@ -48,6 +48,11 @@ on:
         required: false
         type: boolean
         default: false
+      skip_npm:
+        description: 'Skip the npm publish (e.g. while NPM_TOKEN is renewed). Publish it later with resume, custom_version and this unset.'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -569,6 +574,10 @@ jobs:
       - name: Publish to npm
         run: |
           $version = $env:VERSION
+          if ($env:SKIP_NPM -eq 'true') {
+            Write-Output "::warning::skip_npm is set - uia-mcp@$version is not published to npm. Publish it later with resume: true and custom_version: $version."
+            exit 0
+          }
           $tarball = "npm-tarball/uia-mcp-$version.tgz"
           if (-not (Test-Path $tarball)) { throw "Missing npm tarball: $tarball" }
 
@@ -588,11 +597,13 @@ jobs:
           }
           else {
             npm publish $tarballPath --access public --provenance
-            if ($LASTEXITCODE -ne 0) { throw "npm publish failed with exit code $LASTEXITCODE" }
+            # npm answers a publish without valid rights with E404 on the PUT, not with E401.
+            if ($LASTEXITCODE -ne 0) { throw "npm publish failed with exit code $LASTEXITCODE. An E404 on PUT usually means NPM_TOKEN is expired or lacks publish rights for uia-mcp: renew it, or finish the other registries with resume: true, custom_version: $version and skip_npm: true." }
           }
         shell: pwsh
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          SKIP_NPM: ${{ inputs.skip_npm }}
 
       # This step used to carry `continue-on-error: true`, which reported success
       # in the API while the log said "Input required and not supplied: pat".
